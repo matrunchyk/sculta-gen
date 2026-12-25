@@ -1,5 +1,11 @@
 # Release Notes
 
+## v0.11.1 (2026-12-25)
+
+### Fixes
+
+- remove legacy SCULTA_* env var fallbacks in favor of SCULTA_GEN_* (1dc8fca)
+
 ## v0.11.0 (2026-12-25)
 
 ### Features
