@@ -1,5 +1,15 @@
 # Release Notes
 
+## v0.12.0 (2026-12-25)
+
+### Features
+
+- add scoped, revocable API and worker tokens with dashboard Tokens panel (78e6d48)
+
+### Other
+
+- set OPENAI_API_KEY in scoped token submit test for CI (8422cb4)
+
 ## v0.11.4 (2026-12-25)
 
 ### Fixes
