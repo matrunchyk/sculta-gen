@@ -1,0 +1,792 @@
+"""Image -> .sculta -> .glb generation pipeline (provider-agnostic)."""
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import time
+from dataclasses import dataclass, field
+from importlib import resources
+from typing import Callable
+
+from PIL import Image, ImageOps
+
+from .builder import (DEFAULT_MAX_SCULTA_BYTES, DEFAULT_TIMEOUT_S, extract_authored, normalize_builder_mode,
+                      run_build_py)
+from .connectivity import analyze_glb_connectivity, prompt_section, summarize
+from .providers import get_provider, normalize_provider
+from .rig import apply_rig_to_glb, extract_rig
+from .pricing import cost_breakdown, split_usage
+from .postprocess import DEFAULT_TIMEOUT_S as BLENDER_TIMEOUT_S, blender_version, resolve_blender, run_blender_post
+from .sculta_runner import ScultaRunner
+
+INPUT_MODES = ("auto", "single", "multiview")
+
+
+def cheat_sheet() -> str:
+    return resources.files("sculta_gen").joinpath("assets/sculta_reference.md").read_text(encoding="utf-8")
+
+
+@dataclass
+class GenOptions:
+    provider: str
+    model: str
+    out_dir: str
+    iters: int = 3
+    max_repairs: int = 3
+    prompt: str = ""
+    input_mode: str = "auto"
+    effort: str | None = None
+    max_tokens: int | None = None
+    max_image_size: int = 1600
+    sculta_bin: str | None = None
+    builder_mode: str = "python"  # "python" (parametric build.py, default) or "sculta" (raw .sculta)
+    build_timeout: float = DEFAULT_TIMEOUT_S
+    postprocess: bool = True  # headless Blender post-process (bevel, normals, PBR, Cycles studio render)
+    blender_bin: str | None = None
+    blender_timeout: float = BLENDER_TIMEOUT_S
+    extra: dict = field(default_factory=dict)
+
+
+# ---------------------------------------------------------------- input image
+def normalize_image(src: str, dst: str, max_long_edge: int = 1600) -> dict:
+    """Convert PNG/JPG/WebP (any mode) to RGB PNG, downscaling the long edge to max_long_edge."""
+    with Image.open(src) as im:
+        fmt = im.format
+        im = ImageOps.exif_transpose(im)
+        orig = im.size
+        if im.mode in ("RGBA", "LA", "P", "PA"):
+            im = im.convert("RGBA")
+            bg = Image.new("RGBA", im.size, (255, 255, 255, 255))
+            im = Image.alpha_composite(bg, im)
+        im = im.convert("RGB")
+        w, h = im.size
+        long_edge = max(w, h)
+        if max_long_edge and long_edge > max_long_edge:
+            s = max_long_edge / long_edge
+            im = im.resize((max(1, round(w * s)), max(1, round(h * s))), Image.LANCZOS)
+        im.save(dst, "PNG")
+        return {"source_format": fmt, "source_size": list(orig), "normalized_size": list(im.size)}
+
+
+# ---------------------------------------------------------------- text helpers
+FENCE = chr(96) * 3
+
+
+def extract_code(text: str) -> str:
+    pat = re.escape(FENCE) + r"[ \t]*([A-Za-z0-9_-]*)[ \t]*\n(.*?)" + re.escape(FENCE)
+    blocks = re.findall(pat, text, flags=re.S)
+    if blocks:
+        sc = [b for lang, b in blocks if lang.lower() == "sculta"]
+        if sc:
+            return sc[-1].strip() + "\n"
+        # never mistake a rig / JSON metadata block for the script
+        others = [b for lang, b in blocks if lang.lower() not in ("rig", "json")]
+        if others:
+            return others[-1].strip() + "\n"
+        return ""
+    return text.strip() + "\n"
+
+
+def numbered(src: str) -> str:
+    return "\n".join(f"{i:4d}| {l}" for i, l in enumerate(src.splitlines(), 1))
+
+
+def error_lines(err: str) -> list[int]:
+    nums = []
+    for m in re.finditer(r"(?:line|:)[ ]*(\d+)", err or ""):
+        n = int(m.group(1))
+        if n not in nums:
+            nums.append(n)
+    return nums
+
+
+# ---------------------------------------------------------------- prompts
+DSL_REFERENCE = (
+    "sculta_dsl API (import everything with: from sculta_dsl import *). Coordinates are Sculta Z-up, rotations are degrees.\n"
+    "- define_mat(name, color=(r,g,b), roughness=0.5, metallic=0.0, emissive=None, emissive_strength=None, alpha=None, "
+    "transmission=None): define a named material ONCE. Pass mat=\"name\" to any part and the full mat(...) step is "
+    "emitted automatically (never write mat(\"name\") with only the name).\n"
+    "- part(name, expr, mat=None, pos=None, rot=None, scale=None, bevel=None, group=None, pivot=None, extra_pipes=None): "
+    "assign any sculta expression string (booleans, cut/add, loft, sweep, shell, ...) to a named part.\n"
+    "- box(name, (sx,sy,sz), pos=(0,0,0), rot=None, bevel=None, mat=None, group=None, pivot=None)\n"
+    "- cyl(name, r, h, pos=(0,0,0), rot=None, axis=\"z\"|\"x\"|\"y\", segs=None, bevel=None, mat=None, group=None, pivot=None)\n"
+    "- sphere(name, r, pos=...), cone(name, r0, r1, h, pos=..., axis=\"z\"), torus(name, R, r, pos=...), "
+    "pipe(name, r_out, r_in, h, ...), capsule(name, r, h, ...), extrude_poly(name, [(x,y),...], z0=0, z1=1, holes=None, rot=...), "
+    "tube(name, [(x,y,z),...], r=0.08, closed=False), revolve(name, [(r,z),...])\n"
+    "- Repeated details (instances, cheap): rivets(name, positions=[...] | center=/radius=/count= | start=/end=/count=, "
+    "r=0.02, h=0.012, axis=\"z\", mat=None, group=None); line_array(name, proto, count, start, step, mat=None); "
+    "ring_array(name, proto, count, radius, center=..., axis=\"z\", mat=None); inst(name, proto, at=[...], rot=None, group=None). "
+    "proto is a sculta expression string such as \"box(0.05, 0.6, 0.02)\" or the name of an existing temporary part.\n"
+    "- mirror_x(name, source_part, mat=None, group=None, pivot=None): copy of an existing part mirrored across x=0.\n"
+    "- track_loop(name, length, height, width, x=0, y=0, z=None, mat=None, pads=0): caterpillar track belt in the XZ plane.\n"
+    "- raw(\"...\") appends raw Sculta-Pipe lines (macros, asserts, anything else); comment(\"...\") adds a comment.\n"
+    "- group= takes \"name\" or \"parent/child\", or (\"parent/child\", (px,py,pz)) for a group pivot; pivot=(x,y,z) sets a "
+    "part pivot. Use plain Python loops, functions, math (sin, cos, pi, polar, linspace are available) for repeated geometry.\n"
+    "- Do not call emit(); model.sculta is written automatically. Do not read or write other files, and do not import "
+    "anything except sculta_dsl (and math)."
+)
+
+SYSTEM = ("You are an expert 3D modeling agent that writes code in the Sculta-Pipe language (.sculta) for the "
+          "sculta 0.5.0 engine. You always answer with exactly one complete, self-contained .sculta script inside a "
+          "single " + FENCE + "sculta fenced code block (you may briefly reason before it).")
+
+SYSTEM_BLUEPRINT = ("You are an expert 3D modeling agent that writes code in the Sculta-Pipe language (.sculta) for the "
+                    "sculta 0.5.0 engine. For the first design pass you FIRST write a concise Coordinate & Pivot "
+                    "Blueprint, and THEN output exactly one complete, self-contained .sculta script inside a single "
+                    + FENCE + "sculta fenced code block.")
+
+SYSTEM_PY = ("You are an expert 3D modeling agent that models objects for the sculta 0.5.0 engine by writing a concise, "
+             "parametric Python script (build.py) that uses the sculta_dsl helper library to generate the .sculta "
+             "script. You always answer with exactly one complete, self-contained Python script inside a single "
+             + FENCE + "python fenced code block (you may briefly reason before it).")
+
+SYSTEM_PY_BLUEPRINT = ("You are an expert 3D modeling agent that models objects for the sculta 0.5.0 engine by writing a "
+                       "concise, parametric Python script (build.py) that uses the sculta_dsl helper library to generate "
+                       "the .sculta script. For the first design pass you FIRST write a concise Coordinate & Pivot "
+                       "Blueprint, and THEN output exactly one complete, self-contained Python script inside a single "
+                       + FENCE + "python fenced code block.")
+
+
+def input_description(mode: str) -> str:
+    if mode == "single":
+        return ("The attached image shows ONE 3D view of a single object. Infer the sides that are not visible "
+                "plausibly, using symmetry where the object looks symmetric.")
+    if mode == "multiview":
+        return ("The attached image is a MULTI-VIEW COLLAGE: several views/angles of the SAME single object "
+                "(e.g. front, side, back, top, 3/4). Treat all tiles as one object: extract consistent proportions "
+                "from all visible views, reconcile them into one coherent 3D shape, and infer hidden sides "
+                "symmetrically where appropriate.")
+    return ("The attached image is EITHER a single 3D view of one object OR a multi-view collage showing several "
+            "views/angles of the SAME single object. First decide which it is. If it is a collage, treat all tiles "
+            "as one object, extract consistent proportions from all visible views and reconcile them into one "
+            "coherent 3D shape. Infer sides that are not visible plausibly, using symmetry where the object looks "
+            "symmetric.")
+
+
+def _hint(prompt: str) -> str:
+    if prompt and prompt.strip():
+        return ("\n\nAdditional user hint about the object (follow it where it does not contradict the image): "
+                + prompt.strip())
+    return ""
+
+RIG_INSTRUCTIONS = (
+    "Game-ready rig (always do this when it applies):\n"
+    "- If the object naturally has movable or interactive parts (doors, hood, trunk, hatches, windows, mirrors, "
+    "wipers, wheels, turret/boom/stick/bucket, drawers, lids, levers, rotors, ...), organize them as a clean "
+    "parent -> child hierarchy with group(\"name\") / group(\"parent/child\"), and put the rotation/slide origin "
+    "exactly on the hinge line or axle with | pivot((x, y, z)) on a movable part, or group(\"name\", pivot=(x, y, z)) "
+    "on a movable group. Apply pivot(...) ONLY to movable parts/groups, so static repeated parts keep mesh "
+    "deduplication. Behind opening doors/hatches/lids, model a simple interior recess or cabin cavity so opening "
+    "them does not reveal an empty void. Do NOT invent joints on purely static objects (a rock, statue, mug, ...).\n"
+    "- Put paintable exterior surfaces on dedicated named materials (paint_primary, paint_accent, ...), and lights, "
+    "beacons and screens on dedicated named materials with emissive=(r,g,b) and optionally emissive_strength= "
+    "(light_headlight, light_brake, beacon_amber, ...). To reuse a named material on another part, repeat its full "
+    "arguments; mat(\"name\") alone creates a default material.\n"
+    "- After the closing fence of the " + FENCE + "sculta block, you may add one " + FENCE + "rig block with JSON "
+    "listing the interactive nodes and materials, for example:\n"
+    + FENCE + "rig\n"
+    "{\n"
+    "  \"space\": \"sculta_z_up\",\n"
+    "  \"nodes\": {\n"
+    "    \"door_fl\": {\"label\": \"Front-Left Door\", \"tags\": [\"door\", \"movable\"], "
+    "\"motion\": {\"type\": \"hinge\", \"axis\": \"z\", \"min\": 0, \"max\": 70, \"unit\": \"deg\"}},\n"
+    "    \"wheel_fl\": {\"label\": \"Front-Left Wheel\", \"tags\": [\"wheel\"], "
+    "\"motion\": {\"type\": \"spin\", \"axis\": \"y\", \"speed\": 1.0}}\n"
+    "  },\n"
+    "  \"materials\": {\n"
+    "    \"paint_primary\": {\"label\": \"Body Paint\", \"tags\": [\"paintable\"]},\n"
+    "    \"light_headlight\": {\"label\": \"Headlights\", \"tags\": [\"emissive\", \"headlight\"], "
+    "\"light\": {\"role\": \"headlight\", \"color\": \"#fff4d6\", \"intensity\": 3.0, \"mode\": \"toggle\"}}\n"
+    "  }\n"
+    "}\n"
+    + FENCE + "\n"
+    "  Node keys must be exact part or group names from your script, material keys exact mat(...) names. "
+    "motion.type is hinge (degrees), slide (meters) or spin. Write every axis in SCULTA Z-UP coordinates "
+    "(X right, Y depth, Z up), exactly as in your .sculta script, and set \"space\": \"sculta_z_up\"; the pipeline "
+    "converts axes to glTF/Three.js Y-up itself. Angles follow the right-hand rule around the axis; use negative "
+    "min/max or a \"-z\" axis for the opposite direction. If the object is purely static and has no paintable or "
+    "emissive materials, omit the rig block or write {}."
+)
+
+RIG_INSTRUCTIONS_PY = (RIG_INSTRUCTIONS
+    .replace("with group(\"name\") / group(\"parent/child\")",
+             "with group=... on the sculta_dsl helpers (group(\"name\") / group(\"parent/child\") in the generated .sculta)")
+    .replace("with | pivot((x, y, z)) on a movable part, or group(\"name\", pivot=(x, y, z)) on a movable group",
+             "with pivot=(x, y, z) on a movable part, or group=(\"name\", (x, y, z)) on a movable group")
+    .replace("To reuse a named material on another part, repeat its full arguments; mat(\"name\") alone creates a default material.",
+             "Define each material once with define_mat(...) and pass mat=\"name\" to the parts that use it.")
+    .replace("After the closing fence of the " + FENCE + "sculta block", "After the closing fence of the " + FENCE + "python block")
+    .replace("exactly as in your .sculta script", "exactly as in the generated .sculta script"))
+
+PY_STYLE = (
+    "Write clean parametric Python: compute shared coordinates as variables, use loops/functions for repeated details "
+    "(treads, bolts, rivets, louvers, windows, wheels, ribs, grilles, railings, teeth), and reuse named materials. "
+    "Every visible part gets a descriptive name that does not start with an underscore. Every part that should be "
+    "attached must touch the part it belongs to (share contact coordinates, overlap slightly rather than leave a gap)."
+)
+
+
+def prompt_iter1(cheat: str, mode: str, hint: str, builder_mode: str = "sculta") -> str:
+    if builder_mode == "python":
+        return f"""Below is the Sculta-Pipe language reference for sculta 0.5.0 (the Python helpers generate this language), followed by the sculta_dsl helper API.
+
+=== SCULTA LANGUAGE REFERENCE START ===
+{cheat}
+=== SCULTA LANGUAGE REFERENCE END ===
+
+=== SCULTA_DSL PYTHON API START ===
+{DSL_REFERENCE}
+=== SCULTA_DSL PYTHON API END ===
+
+{input_description(mode)}{_hint(hint)}
+
+Task: write a complete, detailed, parametric Python script (build.py, using sculta_dsl) that models the object shown in the image as a multi-part scene, matching it as closely as you can (overall shape and silhouette, proportions, part layout, pose, fine details, colors and materials). Decompose the object into its meaningful named parts, model each with suitable helpers, add characteristic small details, and give the parts realistic PBR materials (colors, metallic, roughness, glass with alpha/transmission where appropriate).
+Rules: {PY_STYLE} The generated script must compile with sculta eval --scene. Keep the object resting on the ground plane z = 0, Z-up, in a natural orientation.
+
+Step 1 - Coordinate & Pivot Blueprint (write this FIRST): before writing any code, write a concise blueprint that fixes the layout in one consistent coordinate system: overall bounds, the main assemblies and their bounds, and the joint/pivot coordinates of connected parts. Parts that connect must share exactly the same joint coordinates, so that no part floats or is detached.
+
+Step 2 - Code: THEN output the complete build.py script, implementing the blueprint coordinates, inside one {FENCE}python fenced code block.
+
+{RIG_INSTRUCTIONS_PY}"""
+    return f"""Below is the Sculta-Pipe language reference for sculta 0.5.0.
+
+=== SCULTA LANGUAGE REFERENCE START ===
+{cheat}
+=== SCULTA LANGUAGE REFERENCE END ===
+
+{input_description(mode)}{_hint(hint)}
+
+Task: write a complete, detailed, valid .sculta script that models the object shown in the image as a multi-part scene, matching it as closely as you can (overall shape and silhouette, proportions, part layout, pose, fine details, colors and materials). Decompose the object into its meaningful named parts, model each with suitable primitives and operations, add characteristic small details, and give the parts realistic PBR materials (colors, metallic, roughness, glass with alpha/transmission where appropriate).
+Rules: every visible part must be a named part whose name does NOT start with an underscore (underscore names are temporary helpers and are excluded from scene export). Use descriptive part names. Make sure the script compiles with sculta eval --scene. Keep the object resting on the ground plane z = 0, Z-up, in a natural orientation.
+
+Step 1 - Coordinate & Pivot Blueprint (write this FIRST): before writing any code, write a concise blueprint that fixes the layout in one consistent coordinate system: overall bounds, the main assemblies and their bounds, and the joint/pivot coordinates of connected parts. Parts that connect must share exactly the same joint coordinates, so that no part floats or is detached.
+
+Step 2 - Code: THEN output the complete .sculta script, implementing the blueprint coordinates, inside one {FENCE}sculta fenced code block.
+
+{RIG_INSTRUCTIONS}"""
+
+
+def prompt_repair(src: str, err: str, cheat: str, mode: str = "sculta", generated: str | None = None) -> str:
+    nums = error_lines(err)
+    lines = src.splitlines()
+    ctx = ""
+    if nums and mode != "python":
+        show: set[int] = set()
+        for n in nums[:5]:
+            show.update(range(max(1, n - 3), min(len(lines), n + 3) + 1))
+        ctx = "\nOffending lines (with context):\n" + "\n".join(f"{i:4d}| {lines[i - 1]}" for i in sorted(show))
+    if mode == "python":
+        gen = ""
+        if generated:
+            gen = f"\nGenerated .sculta (produced by your build.py) with line numbers:\n{numbered(generated)}\n"
+            if nums:
+                gl = generated.splitlines()
+                show = set()
+                for n in nums[:5]:
+                    show.update(range(max(1, n - 3), min(len(gl), n + 3) + 1))
+                gen += "Offending generated lines:\n" + "\n".join(f"{i:4d}| {gl[i - 1]}" for i in sorted(show)) + "\n"
+        return f"""Your Python build.py script failed. It is executed in a sandbox and must generate a valid .sculta script for sculta 0.5.0 (sculta eval --scene) using the sculta_dsl helpers.
+
+Error output:
+{err}
+{gen}
+Full build.py with line numbers:
+{numbered(src)}
+
+Fix the error(s) and reply with exactly one {FENCE}python code block containing the complete corrected build.py (keep the model otherwise unchanged), optionally followed by the {FENCE}rig JSON block if you had one (keep it consistent with the corrected script).
+=== SCULTA_DSL PYTHON API START ===
+{DSL_REFERENCE}
+=== SCULTA_DSL PYTHON API END ===
+If useful, consult the language reference:
+=== SCULTA LANGUAGE REFERENCE START ===
+{cheat}
+=== SCULTA LANGUAGE REFERENCE END ==="""
+    return f"""Your .sculta script failed to compile with sculta 0.5.0 (sculta eval --scene).
+
+Compiler error output:
+{err}
+{ctx}
+
+Full script with line numbers:
+{numbered(src)}
+
+Fix the error(s) and reply with exactly one {FENCE}sculta code block containing the complete corrected script (keep the model otherwise unchanged), optionally followed by the {FENCE}rig JSON block if you had one (keep it consistent with the corrected script). If useful, consult the language reference:
+=== SCULTA LANGUAGE REFERENCE START ===
+{cheat}
+=== SCULTA LANGUAGE REFERENCE END ==="""
+
+
+def prompt_refine(src: str, it_next: int, mode: str, hint: str, builder_mode: str = "sculta",
+                  connectivity: dict | None = None) -> str:
+    lang = "python" if builder_mode == "python" else "sculta"
+    what = "build.py Python script (using sculta_dsl)" if lang == "python" else ".sculta script"
+    conn = prompt_section(connectivity)
+    dsl = ""
+    if lang == "python":
+        dsl = f"\n=== SCULTA_DSL PYTHON API START ===\n{DSL_REFERENCE}\n=== SCULTA_DSL PYTHON API END ===\n"
+    rig = RIG_INSTRUCTIONS_PY if lang == "python" else RIG_INSTRUCTIONS
+    return f"""Image 1 is the input reference image. {input_description(mode)}{_hint(hint)}
+
+Image 2 is a 4-angle contact sheet of renders (made by sculta) of the model produced by your current {what}: front-left 3/4 (hero), right side, rear-right 3/4, and top 3/4.
+
+Compare the renders with the reference from all these views (note that the render's orientation may differ from the reference's; compare corresponding sides). Identify the biggest gaps in overall shape/silhouette, proportions, part placement/alignment (floating, detached, intersecting or misaligned parts, joints that do not share coordinates), missing or wrong details, and materials/colors.
+Then write an improved, complete {what} (iteration {it_next}) that closes those gaps while keeping what already works. It must still compile with sculta eval --scene, and visible parts must not use underscore-prefixed names.
+{conn}{dsl}
+Current {"build.py" if lang == "python" else "script"}:
+{FENCE}{lang}
+{src}
+{FENCE}
+
+Reply with exactly one {FENCE}{lang} code block containing the complete improved {"build.py" if lang == "python" else "script"}, optionally followed by one {FENCE}rig JSON block describing its interactive nodes and materials.
+
+{rig}"""
+
+
+# ---------------------------------------------------------------- usage accounting
+_USAGE_KEYS = ("input_tokens", "cached_tokens", "output_tokens", "total_tokens")
+
+
+def _add_usage(total: dict, u: dict) -> None:
+    for k in _USAGE_KEYS:
+        total[k] = total.get(k, 0) + (u.get(k) or 0)
+    rt = u.get("reasoning_tokens")
+    if rt:
+        total["reasoning_tokens"] = total.get("reasoning_tokens", 0) + rt
+    total["calls"] = total.get("calls", 0) + 1
+
+
+def _annotate_costs(metrics: dict) -> None:
+    """Add estimated USD cost (total, per call, per iteration) to metrics. None when the model is unpriced."""
+    prov, model = metrics.get("provider"), metrics.get("model")
+    calls = metrics.get("calls") or []
+    total = 0.0
+    priced = True
+    agg = {"input_usd": 0.0, "cached_usd": 0.0, "output_usd": 0.0}
+    by_it: dict[int, list[dict]] = {}
+    for c in calls:
+        b = cost_breakdown(prov, model, c)
+        c["cost_usd"] = None if b is None else b["total_usd"]
+        if b is None:
+            priced = False
+        else:
+            total += b["total_usd"]
+            for k in agg:
+                agg[k] += b[k]
+        m = re.match(r"v(\d+)", str(c.get("tag", "")))
+        if m:
+            by_it.setdefault(int(m.group(1)), []).append(c)
+    price = cost_breakdown(prov, model, {})
+    if priced and calls:
+        metrics["cost_usd"] = round(total, 6)
+        metrics["cost_breakdown"] = {k: round(v, 6) for k, v in agg.items()}
+        metrics["cost_breakdown"]["total_usd"] = round(total, 6)
+        metrics["cost_breakdown"]["pricing_per_1m"] = price["pricing_per_1m"] if price else None
+        metrics["cost_breakdown"]["currency"] = "USD"
+        metrics["cost_breakdown"]["estimated"] = True
+    else:
+        metrics["cost_usd"] = None
+        metrics["cost_breakdown"] = None
+    for rec in metrics.get("iterations") or []:
+        cs = by_it.get(rec.get("iteration"), [])
+        if not cs:
+            continue
+        usage = {}
+        for c in cs:
+            for k, v in split_usage(prov, c).items():
+                usage[k] = usage.get(k, 0) + v
+        rec["usage"] = usage
+        known = all(c.get("cost_usd") is not None for c in cs)
+        rec["cost_usd"] = round(sum(c["cost_usd"] for c in cs), 6) if known else None
+        repairs = [c for c in cs if "repair" in str(c.get("tag", ""))]
+        if repairs:
+            rec["repairs_usage"] = {k: sum(split_usage(prov, c)[k] for c in repairs)
+                                    for k in ("input_tokens", "cache_write_tokens", "cached_tokens", "output_tokens")}
+            rec["repairs_cost_usd"] = round(sum(c["cost_usd"] for c in repairs), 6) if known else None
+        rec["calls"] = [{"step": c.get("tag"), "usage": split_usage(prov, c), "elapsed_s": c.get("elapsed_s"),
+                         "cost_usd": c.get("cost_usd")} for c in cs]
+
+
+# ---------------------------------------------------------------- pipeline
+def _apply_rig(best: dict, out: str, log: Callable[[str], None]) -> None:
+    """Inject rig metadata from the final iteration's response into model.glb and write rig.json."""
+    try:
+        rp = best.get("response")
+        if not rp or not os.path.exists(rp):
+            return
+        with open(rp) as f:
+            raw = extract_rig(f.read())
+        if not raw:
+            log("rig: no rig block in the final response (static model)")
+            return
+        rig = apply_rig_to_glb(os.path.join(out, "model.glb"), raw, os.path.join(out, "rig.json"), log=log)
+        if rig:
+            log(f"rig: wrote rig.json ({len(rig['nodes'])} nodes, {len(rig['materials'])} materials)")
+    except Exception as e:  # noqa: BLE001
+        log(f"rig: skipped ({type(e).__name__}: {e})")
+
+
+def _postprocess_iteration(raw_glb: str, post_glb: str, sheet: str, label: str, blender_bin: str | None,
+                          timeout: float, log: Callable[[str], None]) -> dict:
+    """One Blender pass on raw_glb -> post_glb (+ Cycles studio sheet replacing the sculta sheet). Never raises."""
+    studio = sheet[:-4] + "_studio.png"
+    try:
+        st = run_blender_post(raw_glb, post_glb, studio, blender_bin=blender_bin, timeout=timeout, log=log)
+    except Exception as e:  # noqa: BLE001
+        st = {"ok": False, "error": f"{type(e).__name__}: {e}"[:500]}
+    if st.get("ok"):
+        if st.get("rendered") and os.path.exists(studio):
+            os.replace(studio, sheet)
+        mats = {k: st.get(k) or [] for k in ("glass", "paint", "rubber", "metal", "emissive")}
+        log(f"{label}: Blender post-process ok in {st.get('postprocess_elapsed_s')}s "
+            f"(meshes={st.get('meshes')} beveled={st.get('beveled')} faces {st.get('faces_before')}->{st.get('faces_after')}; "
+            f"PBR glass={len(mats['glass'])} paint={len(mats['paint'])} metal={len(mats['metal'])} "
+            f"rubber={len(mats['rubber'])} emissive={len(mats['emissive'])})")
+        if st.get("rendered"):
+            log(f"{label}: Cycles CPU studio 2x2 render done in {st.get('render_elapsed_s')}s")
+        else:
+            log(f"{label}: Cycles studio render failed; keeping the sculta render")
+    else:
+        log(f"{label}: WARNING Blender post-process failed ({str(st.get('error', ''))[:300]}); using raw sculta GLB")
+    if os.path.exists(studio):
+        os.remove(studio)
+    return st
+
+
+class GenerationError(RuntimeError):
+    pass
+
+
+OUTPUT_FILES = ("model.glb", "model.sculta", "build.py", "preview_sheet.png", "metrics.json", "rig.json",
+                "model_raw.glb")
+
+
+def generate_model(image_path: str, opts: GenOptions,
+                   progress: Callable[[dict], None] | None = None,
+                   log: Callable[[str], None] | None = None) -> dict:
+    """Run the full generation loop. Returns metrics dict; raises on failure."""
+    log = log or (lambda s: None)
+    progress = progress or (lambda d: None)
+    if opts.input_mode not in INPUT_MODES:
+        raise GenerationError(f"input_mode must be one of {INPUT_MODES}")
+    if opts.iters < 1:
+        raise GenerationError("iters must be >= 1")
+    try:
+        builder_mode = normalize_builder_mode(opts.builder_mode)
+    except ValueError as e:
+        raise GenerationError(str(e)) from None
+    build_timeout = float(opts.build_timeout or DEFAULT_TIMEOUT_S)
+    provider_name = normalize_provider(opts.provider)
+    provider = get_provider(provider_name)
+    runner = ScultaRunner(opts.sculta_bin)
+    cheat = cheat_sheet()
+
+    out = os.path.abspath(opts.out_dir)
+    itdir = os.path.join(out, "iterations")
+    os.makedirs(itdir, exist_ok=True)
+    t_start = time.time()
+
+    ref = os.path.join(out, "input_normalized.png")
+    img_info = normalize_image(image_path, ref, opts.max_image_size)
+    post_requested = bool(opts.postprocess)
+    blender_bin = resolve_blender(opts.blender_bin) if post_requested else None
+    blender_ver = blender_version(blender_bin) if blender_bin else None
+    if blender_bin and not blender_ver:
+        blender_bin = None
+    post_active = post_requested and bool(blender_bin)
+    log(f"input normalized: {img_info.get('source_size')} -> {img_info.get('normalized_size')}; "
+        f"sculta={runner.binary}; iterations={opts.iters}; builder={builder_mode}")
+    if post_requested and not blender_bin:
+        log("WARNING: Blender post-process requested but no working 'blender' binary was found; "
+            "falling back to the raw sculta GLB and sculta renders")
+    elif post_active:
+        log(f"Blender post-process enabled (Blender {blender_ver}): bevel + smooth normals + PBR polish "
+            "+ Cycles CPU studio render per iteration")
+    else:
+        log("Blender post-process disabled for this job (raw sculta GLB + sculta renders)")
+
+    metrics: dict = {
+        "provider": provider_name, "model": opts.model, "input_image": os.path.basename(image_path),
+        "input_mode": opts.input_mode, "prompt_hint": opts.prompt or None, "effort": opts.effort,
+        "max_tokens": opts.max_tokens, "requested_iterations": opts.iters, "image": img_info,
+        "sculta": runner.binary, "builder_mode": builder_mode, "iterations": [], "usage_total": {},
+        "status": "running", "postprocess": post_requested,
+        "postprocess_stats": {"requested": post_requested, "applied": False, "blender_available": bool(blender_bin),
+                              "blender_version": blender_ver,
+                              "fallback_reason": ("blender not available" if post_requested and not blender_bin
+                                                  else None)},
+    }
+    metrics_path = os.path.join(out, "metrics.json")
+    calls: list[dict] = []
+    metrics["calls"] = calls
+
+    def save():
+        metrics["wall_seconds"] = round(time.time() - t_start, 2)
+        try:
+            _annotate_costs(metrics)
+        except Exception as e:  # noqa: BLE001
+            log(f"cost estimate skipped ({type(e).__name__}: {e})")
+        tmp = metrics_path + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump(metrics, f, indent=2)
+        os.replace(tmp, metrics_path)
+
+    def call(system, messages, tag, label):
+        log(f"{label}: calling {provider_name}/{opts.model}...")
+        t_call = time.time()
+
+        def heartbeat(info):
+            log(f"{label}: streaming... {info.get('chars', 0)} chars ({int(info.get('elapsed_s', 0))}s)")
+
+        try:
+            text, usage = provider.generate(system, messages, opts.model, opts.max_tokens, opts.effort,
+                                            on_progress=heartbeat)
+        except TypeError as e:
+            # tolerate providers/mocks with the older signature (no on_progress)
+            if "on_progress" not in str(e):
+                raise
+            text, usage = provider.generate(system, messages, opts.model, opts.max_tokens, opts.effort)
+        _add_usage(metrics["usage_total"], usage)
+        calls.append({"tag": tag, **usage})
+        el = usage.get("elapsed_s")
+        if el is None:
+            el = round(time.time() - t_call, 2)
+        log(f"{label}: response received in {el}s, {len(text)} chars, "
+            f"tokens in={usage.get('input_tokens')} out={usage.get('output_tokens')} "
+            f"total={usage.get('total_tokens')} finish={usage.get('finish_reason')}")
+        log(f"{tag}: in={usage.get('input_tokens')} out={usage.get('output_tokens')} "
+            f"{usage.get('elapsed_s')}s finish={usage.get('finish_reason')}")
+        return text
+
+    def compile_logged(path, glb, label):
+        log(f"{label}: running sculta eval...")
+        t_c = time.time()
+        ok_, err_, info_ = runner.compile_script(path, glb)
+        dt = round(time.time() - t_c, 2)
+        if ok_:
+            log(f"{label}: sculta eval ok in {dt}s")
+        else:
+            first = (err_ or "").strip().splitlines()
+            log(f"{label}: sculta eval FAILED in {dt}s: {(first[0] if first else '')[:300]}")
+        return ok_, err_, info_
+
+    best = None  # dict(iteration, script, glb, hero, sheet, response, mode, build, connectivity)
+    prev = None
+    scratch_root = os.path.join(out, "_build")
+
+    def author(text: str, it: int, stem: str, label: str):
+        """Detect python vs raw sculta, run build.py in the sandbox for python, write the .sculta."""
+        mode, src = extract_authored(text, builder_mode)
+        spath = os.path.join(itdir, f"v{it}.sculta")
+        suffix = "" if stem == f"v{it}" else "_" + stem.split("_", 1)[1]
+        info_b: dict = {"mode": mode}
+        if mode == "python":
+            bpath = os.path.join(itdir, f"{stem}_build.py")
+            for bp in (bpath, os.path.join(itdir, f"iter_{it:02d}{suffix}_build.py")):
+                with open(bp, "w") as f:
+                    f.write(src)
+            info_b["build_py"] = bpath
+            log(f"{label}: running build.py in sandbox (timeout {build_timeout:g}s)...")
+            res = run_build_py(src, os.path.join(scratch_root, f"{it}_{stem}"), timeout=build_timeout,
+                               max_bytes=DEFAULT_MAX_SCULTA_BYTES)
+            info_b.update({"build_ok": res.ok, "build_seconds": res.elapsed_s})
+            if not res.ok:
+                last = (res.error.strip().splitlines() or [""])[-1]
+                log(f"{label}: build.py FAILED in {res.elapsed_s}s: {last[:300]}")
+                return False, res.error, None, src, info_b
+            log(f"{label}: build.py ok in {res.elapsed_s}s, generated {len(res.sculta.splitlines())} .sculta lines")
+            sculta_src = res.sculta
+        else:
+            if builder_mode == "python":
+                log(f"{label}: response contains raw .sculta instead of Python; using raw .sculta fallback")
+            sculta_src = src if src.strip() else extract_code(text)
+        target = os.path.join(itdir, f"{stem}.sculta")
+        with open(target, "w") as f:
+            f.write(sculta_src)
+        if stem == f"v{it}":
+            shutil.copyfile(target, os.path.join(itdir, f"iter_{it:02d}.sculta"))
+        if not sculta_src.strip():
+            return False, "the response did not contain a code block", target, src, info_b
+        return True, "", target, src, info_b
+
+    try:
+        for it in range(1, opts.iters + 1):
+            progress({"iteration": it, "stage": "generating"})
+            if it == 1 or prev is None:
+                system = SYSTEM_PY_BLUEPRINT if builder_mode == "python" else SYSTEM_BLUEPRINT
+                messages = [{"role": "user", "content": [
+                    {"type": "text", "text": prompt_iter1(cheat, opts.input_mode, opts.prompt, builder_mode)},
+                    {"type": "image", "path": ref}]}]
+            else:
+                system = SYSTEM_PY if prev["mode"] == "python" else SYSTEM
+                messages = [{"role": "user", "content": [
+                    {"type": "text", "text": prompt_refine(prev["src"], it, opts.input_mode, opts.prompt,
+                                                           prev["mode"], prev.get("connectivity"))},
+                    {"type": "image", "path": ref},
+                    {"type": "image", "path": prev["sheet"]}]}]
+
+            rec: dict = {"iteration": it, "repairs": 0, "compiled": False}
+            text = call(system, messages, f"v{it}", f"iter {it}")
+            with open(os.path.join(itdir, f"v{it}_response.txt"), "w") as f:
+                f.write(text)
+            spath = os.path.join(itdir, f"v{it}.sculta")
+            glb = os.path.join(itdir, f"v{it}.glb")
+            progress({"iteration": it, "stage": "compiling"})
+            bok, berr, target, src, binfo = author(text, it, f"v{it}", f"iter {it}")
+            mode = binfo["mode"]
+            if bok:
+                ok, err, info = compile_logged(target, glb, f"iter {it}")
+                if ok and target != spath:
+                    shutil.copyfile(target, spath)
+            else:
+                ok, err, info = False, berr, None
+
+            repairs = 0
+            while not ok and repairs < opts.max_repairs:
+                repairs += 1
+                rec["repairs"] = repairs
+                progress({"iteration": it, "stage": f"repairing ({repairs}/{opts.max_repairs})"})
+                log(f"iter {it}: repair attempt {repairs}/{opts.max_repairs}")
+                gen = None
+                if mode == "python" and bok and target and os.path.exists(target):
+                    with open(target) as f:
+                        gen = f.read()
+                rtext = call(SYSTEM_PY if mode == "python" else SYSTEM, [{"role": "user", "content": [
+                    {"type": "text", "text": prompt_repair(src, err, cheat, mode, gen)}]}], f"v{it}_repair{repairs}",
+                    f"iter {it} repair {repairs}")
+                with open(os.path.join(itdir, f"v{it}_repair{repairs}_response.txt"), "w") as f:
+                    f.write(rtext)
+                bok, berr, target, src, binfo = author(rtext, it, f"v{it}_repair{repairs}",
+                                                      f"iter {it} repair {repairs}")
+                mode = binfo["mode"]
+                if bok:
+                    ok, err, info = compile_logged(target, glb, f"iter {it} repair {repairs}")
+                    if ok:
+                        shutil.copyfile(target, spath)
+                        shutil.copyfile(target, os.path.join(itdir, f"iter_{it:02d}.sculta"))
+                        if mode == "python":
+                            shutil.copyfile(binfo["build_py"], os.path.join(itdir, f"iter_{it:02d}_build.py"))
+                else:
+                    ok, err, info = False, berr, None
+
+            rec["compiled"] = ok
+            rec["builder"] = mode
+            if not ok:
+                rec["error"] = err[:2000]
+                metrics["iterations"].append(rec)
+                save()
+                log(f"v{it}: failed to compile after {repairs} repairs")
+                continue
+
+            progress({"iteration": it, "stage": "rendering"})
+            hero = os.path.join(itdir, f"v{it}_hero.png")
+            sheet = os.path.join(itdir, f"v{it}_sheet.png")
+            log(f"iter {it}: rendering hero + 4-view sheet...")
+            t_r = time.time()
+            hero_ok = runner.render_hero(spath, info, hero)
+            sheet_ok = runner.render_sheet(spath, info, sheet)
+            log(f"iter {it}: render done in {round(time.time() - t_r, 2)}s hero={hero_ok} sheet={sheet_ok}")
+            # connectivity on the raw sculta GLB: original node names, before bevels
+            pp = None
+            model_glb = glb
+            if post_active:
+                progress({"iteration": it, "stage": "post-processing (Blender)"})
+                post_glb = os.path.join(itdir, f"v{it}_post.glb")
+                pp = _postprocess_iteration(glb, post_glb, sheet, f"iter {it}", blender_bin,
+                                            float(opts.blender_timeout or BLENDER_TIMEOUT_S), log)
+                if pp.get("ok"):
+                    model_glb = post_glb
+                    sheet_ok = sheet_ok or bool(pp.get("rendered"))
+            stats = runner.inspect_glb(glb, spath)
+            try:
+                conn = analyze_glb_connectivity(glb)
+            except Exception as e:  # noqa: BLE001
+                conn = {"status": "error", "error": f"{type(e).__name__}: {e}"[:300]}
+            log(f"[iter {it}] {summarize(conn)}")
+            relaxed = bool(info and info.get("compiled_with") == "--no-strict")
+            warns = list((info or {}).get("warnings") or []) if relaxed else []
+            with open(os.path.join(itdir, f"v{it}_eval.json"), "w") as f:
+                json.dump({"compiled": True, "repairs": repairs, "builder": mode, "hero_rendered": hero_ok,
+                           "sheet_rendered": sheet_ok, "strict": not relaxed,
+                           "strict_error": (info or {}).get("strict_error") if relaxed else None,
+                           "warnings": warns, "glb": stats, "connectivity": conn,
+                           "postprocess": pp}, f, indent=2)
+            rec.update({"hero_rendered": hero_ok, "sheet_rendered": sheet_ok,
+                        "faces": stats.get("faces"), "parts": stats.get("parts"),
+                        "instances": stats.get("instances"),
+                        "watertight": stats.get("watertight"), "glb_bytes": stats.get("glb_bytes"),
+                        "strict": not relaxed, "warnings": warns,
+                        "postprocess": ({"applied": bool(pp.get("ok")),
+                                         "postprocess_elapsed_s": pp.get("postprocess_elapsed_s"),
+                                         "render_elapsed_s": pp.get("render_elapsed_s"),
+                                         "studio_render": bool(pp.get("rendered")),
+                                         "error": pp.get("error")} if pp is not None else None),
+                        "connectivity": {"status": conn.get("status"),
+                                         "connected_components": conn.get("connected_components"),
+                                         "floating_count": conn.get("floating_count", 0),
+                                         "floating_parts": [f_.get("name") for f_ in conn.get("floating_parts") or []]}})
+            metrics["iterations"].append(rec)
+            save()
+            log(f"v{it}: compiled (repairs={repairs}) faces={stats.get('faces')} sheet={sheet_ok}")
+            resp = os.path.join(itdir, f"v{it}_repair{repairs}_response.txt" if repairs else f"v{it}_response.txt")
+            build_py = binfo.get("build_py") if mode == "python" else None
+            best = {"iteration": it, "script": spath, "glb": model_glb, "raw_glb": glb,
+                    "postprocess": pp, "hero": hero if hero_ok else None,
+                    "sheet": sheet if sheet_ok else (hero if hero_ok else None), "response": resp,
+                    "mode": mode, "build": build_py, "connectivity": conn}
+            prev = None
+            if best["sheet"]:
+                if mode == "python" and build_py and os.path.exists(build_py):
+                    with open(build_py) as f:
+                        prev_src = f.read()
+                else:
+                    with open(spath) as f:
+                        prev_src = f.read()
+                prev = {"src": prev_src, "sheet": best["sheet"], "mode": mode, "connectivity": conn}
+
+        if best is None:
+            raise GenerationError("no iteration produced a compilable .sculta model")
+
+        shutil.copyfile(best["glb"], os.path.join(out, "model.glb"))
+        ppb = best.get("postprocess")
+        applied = bool(ppb and ppb.get("ok") and best["glb"] != best.get("raw_glb"))
+        if applied:
+            shutil.copyfile(best["raw_glb"], os.path.join(out, "model_raw.glb"))
+        pst = metrics["postprocess_stats"]
+        pst["applied"] = applied
+        pst["final_render"] = "blender_cycles" if (applied and ppb.get("rendered")) else "sculta"
+        if ppb is not None:
+            for k in ("postprocess_elapsed_s", "render_elapsed_s", "elapsed_s", "meshes", "beveled", "bevel_skipped",
+                      "merged_verts", "faces_before", "faces_after", "glass", "paint", "rubber", "metal", "emissive"):
+                pst[k] = ppb.get(k)
+            if not applied:
+                pst["fallback_reason"] = str(ppb.get("error") or "blender failed")[:500]
+        pst["iterations"] = [{"iteration": r_.get("iteration"), **(r_.get("postprocess") or {})}
+                             for r_ in metrics["iterations"] if r_.get("postprocess")]
+        log(f"final model: {'Blender post-processed GLB' if applied else 'raw sculta GLB'}; "
+            f"preview render: {pst['final_render']}")
+        shutil.copyfile(best["script"], os.path.join(out, "model.sculta"))
+        if best.get("mode") == "python" and best.get("build") and os.path.exists(best["build"]):
+            shutil.copyfile(best["build"], os.path.join(out, "build.py"))
+        metrics["builder_used"] = best.get("mode")
+        metrics["connectivity"] = best.get("connectivity")
+        shutil.rmtree(scratch_root, ignore_errors=True)
+        if best["sheet"]:
+            shutil.copyfile(best["sheet"], os.path.join(out, "preview_sheet.png"))
+        _apply_rig(best, out, log)
+        metrics["final_iteration"] = best["iteration"]
+        metrics["glb"] = runner.inspect_glb(os.path.join(out, "model.glb"), os.path.join(out, "model.sculta"))
+        frec = [r for r in metrics["iterations"] if r["iteration"] == best["iteration"]][0]
+        metrics["glb"]["strict"] = frec.get("strict")
+        metrics["glb"]["warnings"] = frec.get("warnings")
+        metrics["status"] = "completed"
+        metrics["files"] = [f for f in OUTPUT_FILES if f == "metrics.json" or os.path.exists(os.path.join(out, f))]
+        save()
+        progress({"iteration": best["iteration"], "stage": "completed"})
+        return metrics
+    except Exception as e:
+        metrics["status"] = "failed"
+        metrics["error"] = f"{type(e).__name__}: {e}"[:2000]
+        save()
+        raise

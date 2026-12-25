@@ -1,0 +1,1545 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 32 32%22><rect width=%2232%22 height=%2232%22 rx=%228%22 fill=%22%235b9dff%22/></svg>">
+<title>sculta-gen dashboard</title>
+<style>
+  :root {
+    --bg: #0d1017; --panel: #151a23; --panel2: #1b2230; --border: #283142; --text: #e6e9ef;
+    --muted: #8b95a7; --accent: #5b9dff; --accent2: #3d7fe0; --ok: #3ecf8e; --warn: #f2b84b;
+    --err: #f0647a; --queued: #9aa4b5; --radius: 12px;
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  html, body { margin: 0; background: var(--bg); color: var(--text);
+    font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  a { color: var(--accent); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  button, input, select, textarea { font: inherit; }
+  button { cursor: pointer; border-radius: 8px; border: 1px solid var(--border); background: var(--panel2); color: var(--text); padding: 7px 12px; }
+  button:hover { border-color: #3d4a63; }
+  button.primary { background: var(--accent2); border-color: var(--accent2); color: #fff; font-weight: 600; }
+  button.primary:hover { background: var(--accent); }
+  button.primary:disabled { opacity: .55; cursor: default; }
+  button.small { padding: 4px 9px; font-size: 12px; }
+  input[type=text], input[type=number], select, textarea { width: 100%; background: var(--bg); color: var(--text);
+    border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; }
+  input:focus, select:focus, textarea:focus { outline: 2px solid rgba(91,157,255,.45); border-color: var(--accent); }
+  textarea { resize: vertical; min-height: 64px; }
+  label { display: block; font-size: 12px; color: var(--muted); margin: 10px 0 4px; }
+  .muted { color: var(--muted); }
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+
+  /* top nav */
+  header.top { position: sticky; top: 0; z-index: 20; display: flex; flex-wrap: wrap; gap: 8px 18px; align-items: center;
+    padding: 10px 22px; background: rgba(13,16,23,.92); backdrop-filter: blur(8px); border-bottom: 1px solid var(--border); }
+  .brand { font-weight: 700; font-size: 17px; display: flex; align-items: center; gap: 8px; color: var(--text); }
+  .brand:hover { text-decoration: none; }
+  .brand .logo { width: 22px; height: 22px; border-radius: 6px; background: linear-gradient(135deg, #5b9dff, #9b6bff); }
+  .brand .ver { font-weight: 400; font-size: 12px; color: var(--muted); }
+  nav.tabs-nav { display: flex; gap: 4px; }
+  nav.tabs-nav a { padding: 6px 12px; border-radius: 8px; color: var(--muted); font-weight: 500; }
+  nav.tabs-nav a:hover { color: var(--text); background: var(--panel2); text-decoration: none; }
+  nav.tabs-nav a.active { color: var(--text); background: #1d2a42; box-shadow: inset 0 0 0 1px #2f4a78; }
+  .spacer { flex: 1; }
+  .badges { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  .badge { display: inline-flex; align-items: center; gap: 6px; padding: 3px 9px; border-radius: 999px;
+    border: 1px solid var(--border); background: var(--panel2); font-size: 12px; color: var(--muted); white-space: nowrap; }
+  .badge .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--queued); }
+  .badge.on { color: var(--text); } .badge.on .dot { background: var(--ok); }
+  .badge.off .dot { background: #4a5263; }
+  .badge.warn .dot { background: #e0a526; } .badge.warn { color: #e0c27a; }
+  .badge.bad { color: var(--err); border-color: #5a2a35; }
+
+  main { padding: 20px 22px 40px; max-width: 1500px; margin: 0 auto; }
+  @media (max-width: 720px) { main { padding: 14px 12px 32px; } header.top { padding: 10px 12px; } }
+  .card { background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius); padding: 16px 18px; min-width: 0; }
+  h1 { font-size: 22px; margin: 0; font-weight: 700; }
+  h2.sec { margin: 0 0 12px; font-size: 13px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); font-weight: 600; }
+
+  .pill { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; }
+  .pill.queued { background: #2a3140; color: #c3cad6; }
+  .pill.running { background: #1d3358; color: #8fbcff; }
+  .pill.completed { background: #163d2d; color: #6fe0aa; }
+  .pill.failed { background: #4a1f2a; color: #ff8ea0; }
+  .pill.wt-ok { background: #163d2d; color: #6fe0aa; text-transform: none; }
+  .pill.wt-no { background: #4a3a17; color: #f2c66b; text-transform: none; }
+  .pill.conn-ok { background: #163d2d; color: #6fe0aa; text-transform: none; cursor: default; }
+  .pill.conn-warn { background: #4a3a17; color: #f2c66b; text-transform: none; cursor: help; }
+  .pill.builder { background: #232a38; color: #b8c2d4; text-transform: none; }
+
+  /* jobs list */
+  .page-head { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; margin-bottom: 16px; }
+  .filters { display: flex; flex-wrap: wrap; gap: 6px; margin-left: 8px; }
+  .filters button { border-radius: 999px; padding: 4px 12px; font-size: 12px; color: var(--muted); background: var(--panel); }
+  .filters button.active { color: var(--text); border-color: var(--accent); background: #17233a; }
+  .filters .sep { width: 1px; background: var(--border); margin: 2px 4px; }
+  #newJobBtn { margin-left: auto; padding: 9px 16px; font-size: 14px; }
+  .pollinfo { font-size: 12px; color: var(--muted); }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 14px; }
+  .jcard { display: flex; flex-direction: column; background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius);
+    overflow: hidden; cursor: pointer; color: var(--text); transition: border-color .15s, transform .15s; }
+  .jcard:hover { border-color: var(--accent); text-decoration: none; transform: translateY(-1px); }
+  .thumbs { display: grid; grid-template-columns: 1fr 1.6fr; gap: 2px; background: #0a0c11; height: 150px; }
+  .thumbs .t { position: relative; display: flex; align-items: center; justify-content: center; overflow: hidden; background: #0a0c11; }
+  .thumbs .t img { width: 100%; height: 100%; object-fit: contain; }
+  .thumbs .t.sheet img { background: #fff; }
+  .thumbs .t .lbl { position: absolute; left: 6px; bottom: 4px; font-size: 10px; color: #c9d0dc; background: rgba(0,0,0,.55); padding: 0 5px; border-radius: 4px; }
+  .thumbs .t .none { color: #566074; font-size: 12px; }
+  .jbody { padding: 10px 12px 12px; display: flex; flex-direction: column; gap: 6px; }
+  .jrow { display: flex; align-items: center; gap: 8px; min-width: 0; }
+  .jrow .title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .jrow .time { margin-left: auto; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+  .jmeta { display: flex; flex-wrap: wrap; gap: 4px 10px; color: var(--muted); font-size: 12px; align-items: center; }
+  .empty { color: var(--muted); padding: 40px 10px; text-align: center; border: 1px dashed var(--border); border-radius: var(--radius); }
+
+  /* modal */
+  .overlay { position: fixed; inset: 0; background: rgba(4,6,10,.7); z-index: 50; display: flex; align-items: flex-start; justify-content: center;
+    padding: 40px 16px; overflow: auto; }
+  .modal { width: 100%; max-width: 560px; background: var(--panel); border: 1px solid var(--border); border-radius: 14px; padding: 18px 20px 20px;
+    box-shadow: 0 20px 60px rgba(0,0,0,.5); }
+  .modal-head { display: flex; align-items: center; margin-bottom: 6px; }
+  .modal-head h2 { margin: 0; font-size: 17px; }
+  .modal-head button { margin-left: auto; padding: 2px 9px; font-size: 18px; line-height: 1.2; }
+  .drop { border: 1.5px dashed #3a455a; border-radius: 10px; padding: 16px; text-align: center; color: var(--muted);
+    cursor: pointer; transition: border-color .15s, background .15s; background: var(--bg); }
+  .drop:hover, .drop.over { border-color: var(--accent); background: #111827; }
+  .drop img { max-width: 100%; max-height: 200px; border-radius: 6px; display: block; margin: 0 auto 8px; }
+  .drop .fname { font-size: 12px; word-break: break-all; }
+  .row3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; }
+  .row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  @media (max-width: 520px) { .row3, .row2 { grid-template-columns: 1fr; } }
+  .modal-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 16px; }
+  .msg { font-size: 13px; min-height: 18px; margin-top: 8px; }
+  .msg.err { color: var(--err); } .msg.ok { color: var(--ok); }
+  .defaults-note { font-size: 12px; color: var(--muted); margin-top: 8px; }
+
+  /* detail */
+  .crumb { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 13px; margin-bottom: 10px; }
+  .detail-head { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; margin-bottom: 14px; }
+  .detail-head h1 { font-size: 20px; }
+  .detail-head .jid { font-size: 12px; color: var(--muted); }
+  .linkbox { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; }
+  .linkbox input { width: 330px; max-width: 60vw; font-size: 12px; padding: 5px 8px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+  .progress { height: 4px; background: var(--panel2); border-radius: 2px; overflow: hidden; margin: -6px 0 14px; }
+  .progress > div { height: 100%; background: var(--accent); transition: width .3s; }
+  .errbox { margin-bottom: 14px; padding: 8px 10px; border-radius: 8px; background: #3a1a22; border: 1px solid #5a2a35; color: #ffb3bf;
+    white-space: pre-wrap; word-break: break-word; font-size: 13px; }
+  .tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--border); margin-bottom: 14px; }
+  .tabs button { border: none; background: none; border-bottom: 2px solid transparent; border-radius: 0; color: var(--muted); padding: 8px 14px; }
+  .tabs button.active { color: var(--text); border-bottom-color: var(--accent); }
+  .views { display: grid; grid-template-columns: 1fr 2fr; gap: 12px; }
+  @media (max-width: 820px) { .views { grid-template-columns: 1fr; } }
+  figure { margin: 0; background: #0a0c11; border: 1px solid var(--border); border-radius: 10px; padding: 8px; min-height: 160px;
+    display: flex; flex-direction: column; }
+  figure img { width: 100%; height: auto; max-height: 620px; object-fit: contain; border-radius: 6px; }
+  figure img.light { background: #fff; }
+  figure .ph { flex: 1; display: flex; align-items: center; justify-content: center; color: var(--muted); min-height: 160px; text-align: center; padding: 10px; }
+  figcaption { font-size: 12px; color: var(--muted); margin-top: 6px; display: flex; justify-content: space-between; gap: 8px; }
+  .viewer3d { width: 100%; height: 600px; background: #0a0c11; border: 1px solid var(--border); border-radius: 10px; }
+
+  /* ---- Three.js studio viewer ---- */
+  .studio { display: flex; gap: 12px; align-items: stretch; }
+  .studio-stage { position: relative; flex: 1 1 auto; min-width: 0; height: 720px; border-radius: 12px; overflow: hidden;
+    border: 1px solid var(--border); background: radial-gradient(ellipse at 50% 38%, #26304a 0%, #151b2a 42%, #0a0c12 100%); }
+  .studio-stage canvas { display: block; width: 100% !important; height: 100% !important; outline: none; }
+  .studio-stage .phbox { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; border: none; }
+  .vtb { position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%); display: flex; gap: 4px; padding: 5px;
+    border-radius: 999px; background: rgba(16,20,30,.62); border: 1px solid rgba(255,255,255,.10); backdrop-filter: blur(10px);
+    box-shadow: 0 8px 24px rgba(0,0,0,.35); max-width: calc(100% - 20px); flex-wrap: wrap; justify-content: center; }
+  .vtb button { border-radius: 999px; border: 1px solid transparent; background: transparent; color: #c9d1df; padding: 5px 11px; font-size: 12px; white-space: nowrap; }
+  .vtb button:hover { background: rgba(255,255,255,.08); color: #fff; }
+  .vtb button.active { background: rgba(91,157,255,.22); color: #dbe8ff; border-color: rgba(91,157,255,.45); }
+  .studio-hint { position: absolute; left: 12px; top: 10px; font-size: 11px; color: rgba(220,226,238,.55); pointer-events: none; }
+  .rigpanel { flex: 0 0 290px; width: 290px; max-height: 720px; overflow: auto; background: var(--panel2); border: 1px solid var(--border);
+    border-radius: 12px; padding: 12px; }
+  .rigpanel .rp-head { display: flex; align-items: center; margin-bottom: 6px; }
+  .rigpanel .rp-head b { font-size: 13px; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); }
+  .rigpanel .rp-head button { margin-left: auto; }
+  .rp-sec { border-top: 1px solid var(--border); padding-top: 8px; margin-top: 8px; }
+  .rp-sec h4 { margin: 0 0 6px; font-size: 12px; color: var(--text); font-weight: 600; display: flex; align-items: center; gap: 6px; }
+  .rp-sec h4 .cnt { color: var(--muted); font-weight: 400; }
+  .rp-item { padding: 4px 0; }
+  .rp-row { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+  .rp-row .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .rp-row .val { color: var(--muted); font-variant-numeric: tabular-nums; font-size: 12px; min-width: 48px; text-align: right; }
+  .rp-item input[type=range] { width: 100%; accent-color: var(--accent); margin: 4px 0 0; }
+  .rp-mini { display: flex; gap: 4px; margin-top: 4px; }
+  .rp-mini button { padding: 2px 8px; font-size: 11px; }
+  .sw { position: relative; width: 34px; height: 19px; border-radius: 999px; background: #2c3446; border: 1px solid var(--border); cursor: pointer; flex: none; transition: background .15s; }
+  .sw::after { content: ""; position: absolute; top: 2px; left: 2px; width: 13px; height: 13px; border-radius: 50%; background: #aab3c4; transition: transform .15s, background .15s; }
+  .sw.on { background: rgba(91,157,255,.55); border-color: var(--accent); }
+  .sw.on::after { transform: translateX(15px); background: #fff; }
+  .paint-row { display: flex; align-items: center; gap: 8px; }
+  .paint-row input[type=color] { width: 34px; height: 26px; padding: 0; border: 1px solid var(--border); border-radius: 6px; background: none; cursor: pointer; }
+  .swatches { display: flex; gap: 5px; margin-top: 6px; flex-wrap: wrap; }
+  .swatches button { width: 22px; height: 22px; border-radius: 6px; padding: 0; border: 1px solid rgba(255,255,255,.18); }
+  .swatches button:hover { transform: scale(1.1); }
+  @media (max-width: 900px) { .studio { flex-direction: column; } .rigpanel { width: auto; flex-basis: auto; max-height: none; } .studio-stage { height: 480px; } }
+
+  /* ---- cost & token breakdown ---- */
+  .costbox { margin-top: 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--panel2); }
+  .costbox > summary { cursor: pointer; padding: 9px 12px; font-size: 13px; font-weight: 600; display: flex; gap: 10px; align-items: center; }
+  .costbox > summary .tot { margin-left: auto; font-variant-numeric: tabular-nums; color: var(--accent); }
+  .costbox .cwrap { padding: 0 12px 12px; overflow-x: auto; }
+  table.cost { width: 100%; border-collapse: collapse; font-size: 12.5px; font-variant-numeric: tabular-nums; }
+  table.cost th, table.cost td { padding: 5px 8px; text-align: right; border-bottom: 1px solid var(--border); white-space: nowrap; }
+  table.cost th:first-child, table.cost td:first-child { text-align: left; }
+  table.cost th { color: var(--muted); font-weight: 500; }
+  table.cost tr.total td { font-weight: 600; border-top: 1px solid var(--border); }
+  table.cost tr.rep td:first-child { padding-left: 20px; color: var(--muted); }
+  .costsplit { display: flex; gap: 14px; flex-wrap: wrap; margin-top: 8px; font-size: 12px; color: var(--muted); }
+  .costsplit b { color: var(--text); font-weight: 600; }
+  .jcost { color: var(--accent); font-variant-numeric: tabular-nums; }
+  .phbox { padding: 40px; text-align: center; color: var(--muted); border: 1px dashed var(--border); border-radius: 10px; }
+  .iter-strip { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-bottom: 12px; }
+  .iter-strip .arrow { color: var(--muted); }
+  .iter-strip button { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: 6px 12px; min-width: 110px; }
+  .iter-strip button.active { border-color: var(--accent); background: #17233a; }
+  .iter-strip button .s { font-size: 11px; color: var(--muted); }
+  .iter-view { display: grid; grid-template-columns: 2fr 1fr; gap: 12px; }
+  @media (max-width: 900px) { .iter-view { grid-template-columns: 1fr; } }
+  .iter-toggle { display: flex; gap: 6px; margin-bottom: 8px; }
+  .iter-toggle button.active { border-color: var(--accent); }
+  .dl { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 16px 0 4px; }
+  .dl a, .dl .na { padding: 5px 11px; border-radius: 8px; border: 1px solid var(--border); background: var(--panel2); color: var(--text); font-size: 13px; }
+  .dl a:hover { border-color: var(--accent); text-decoration: none; }
+  .dl .na { opacity: .4; }
+  .metrics { display: grid; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: 8px; margin-top: 10px; }
+  .metric { background: var(--panel2); border: 1px solid var(--border); border-radius: 9px; padding: 8px 10px; min-width: 0; }
+  .metric .k { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; }
+  .metric .v { font-size: 16px; font-weight: 600; font-variant-numeric: tabular-nums; word-break: break-word; }
+  details.raw { margin-top: 12px; border: 1px solid var(--border); border-radius: 10px; background: #0a0c11; }
+  details.raw summary { cursor: pointer; padding: 8px 12px; color: var(--muted); font-size: 13px; }
+  pre { margin: 0; padding: 10px 12px; max-height: 380px; overflow: auto; font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
+    white-space: pre-wrap; word-break: break-word; border-top: 1px solid var(--border); }
+  .logpanel { margin-top: 16px; border: 1px solid var(--border); border-radius: 10px; background: #0a0c11; }
+  .loghead { display: flex; align-items: center; gap: 12px; padding: 8px 12px; color: var(--muted); font-size: 13px; }
+  .loghead label { display: inline-flex; align-items: center; gap: 6px; margin: 0 0 0 auto; cursor: pointer; }
+  .loghead .livetag { color: var(--ok); font-size: 11px; }
+
+  .checkrow { margin: 10px 0 4px; }
+  .check { display: flex; align-items: center; gap: 8px; font-size: 13px; cursor: pointer; }
+  .check input { width: auto; margin: 0; }
+  .pill.post.on { color: #9fd3ff; border-color: #2d4f70; }
+  .pill.post.raw { color: var(--muted, #9aa3b2); }
+  /* settings */
+  .settings { display: grid; grid-template-columns: 1.2fr 1fr; gap: 16px; align-items: start; }
+  @media (max-width: 900px) { .settings { grid-template-columns: 1fr; } }
+  .kv { display: grid; grid-template-columns: 170px 1fr; gap: 6px 12px; font-size: 13px; }
+  .kv .k { color: var(--muted); }
+  .kv .v { word-break: break-all; }
+  .actions { display: flex; gap: 8px; margin-top: 16px; flex-wrap: wrap; }
+</style>
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="/dashboard" data-link><span class="logo"></span>sculta-gen <span class="ver" id="appver">v0.3.0</span></a>
+  <nav class="tabs-nav">
+    <a href="/dashboard" data-link data-nav="jobs">Jobs</a>
+    <a href="/dashboard/settings" data-link data-nav="settings">Settings</a>
+  </nav>
+  <div class="spacer"></div>
+  <div class="badges" id="liveBadge"></div>
+      <div class="badges" id="statusbadges"><span class="badge"><span class="dot"></span>connecting…</span></div>
+  <div class="badges" id="provbadges"></div>
+</header>
+
+<main>
+  <!-- ============ Page 1: Jobs list ============ -->
+  <section id="pageJobs" hidden>
+    <div class="page-head">
+      <h1>Jobs</h1>
+      <div class="filters" id="statusFilters"></div>
+      <div class="filters" id="provFilters"></div>
+      <span class="pollinfo" id="pollinfo"></span>
+      <button class="primary" id="newJobBtn">+ New Job</button>
+    </div>
+    <div class="grid" id="jobsGrid"></div>
+    <div class="empty" id="jobsEmpty" hidden>No jobs yet. Click <b>+ New Job</b> to generate your first 3D model.</div>
+  </section>
+
+  <!-- ============ Page 2: Job detail ============ -->
+  <section id="pageDetail" hidden>
+    <div class="crumb"><a href="/dashboard" data-link>← Jobs</a> <span>/</span> <span class="mono" id="dCrumb"></span></div>
+    <div class="empty" id="dMissing" hidden>Job not found.</div>
+    <div id="dBody" hidden>
+      <div class="detail-head">
+        <span class="pill" id="dStatus"></span>
+        <span class="pill conn-ok" id="dConn" hidden></span>
+        <span class="pill builder" id="dBuilder" hidden></span>
+        <span class="pill post" id="dPost" hidden></span>
+        <h1 id="dModel"></h1>
+        <span class="muted" id="dStage"></span>
+        <span class="muted" id="dElapsed"></span>
+        <span class="linkbox"><input type="text" id="dLink" readonly aria-label="Direct link"><button class="small" id="dCopy">Copy link</button></span>
+      </div>
+      <div class="progress" id="dProgress" hidden><div></div></div>
+      <div class="errbox" id="dError" hidden></div>
+
+      <div class="card">
+        <div class="tabs" id="viewTabs">
+          <button type="button" data-tab="compare" class="active">Input vs Render</button>
+          <button type="button" data-tab="3d">3D Preview</button>
+          <button type="button" data-tab="iters">Iterations</button>
+        </div>
+
+        <div id="tabCompare" class="views">
+          <figure>
+            <img id="imgInput" alt="input image" hidden>
+            <div class="ph" id="phInput">input not available yet</div>
+            <figcaption><span>Input</span><a id="lnkInput" target="_blank" rel="noopener" hidden>open</a></figcaption>
+          </figure>
+          <figure>
+            <img id="imgSheet" class="light" alt="4-view render" hidden>
+            <div class="ph" id="phSheet">render not ready yet</div>
+            <figcaption><span>Rendered 4-view sheet</span><a id="lnkSheet" target="_blank" rel="noopener" hidden>open</a></figcaption>
+          </figure>
+        </div>
+
+        <div id="tab3d" hidden>
+          <div class="studio" id="studio">
+            <div class="studio-stage" id="viewerHost"></div>
+            <aside class="rigpanel" id="rigPanel" hidden aria-label="Rig controls"></aside>
+          </div>
+        </div>
+
+        <div id="tabIters" hidden>
+          <div class="iter-strip" id="iterStrip"></div>
+          <div class="iter-view" id="iterView">
+            <div>
+              <div class="iter-toggle">
+                <button type="button" class="small active" data-iv="sheet">4-view sheet</button>
+                <button type="button" class="small" data-iv="hero">Hero</button>
+              </div>
+              <figure>
+                <img id="iterImg" class="light" alt="iteration render" hidden>
+                <div class="ph" id="iterPh">no render for this iteration</div>
+                <figcaption><span id="iterCap"></span><a id="iterOpen" target="_blank" rel="noopener" hidden>open</a></figcaption>
+              </figure>
+            </div>
+            <div>
+              <h2 class="sec" id="iterStatsTitle">Iteration stats</h2>
+              <div class="metrics" id="iterStats"></div>
+              <details class="raw" id="iterRaw"><summary>vN_eval.json (raw)</summary><pre id="iterPre"></pre></details>
+            </div>
+          </div>
+          <div class="phbox" id="iterEmpty" hidden>No iterations yet.</div>
+        </div>
+
+        <div class="dl" id="downloads"></div>
+        <h2 class="sec" style="margin-top:16px">Metrics</h2>
+        <div class="metrics" id="metrics"></div>
+        <details class="raw"><summary>metrics.json (raw)</summary><pre id="metricsPre"></pre></details>
+        <div id="costBox"></div>
+
+        <div class="logpanel">
+          <div class="loghead"><span>job.log</span><span class="livetag" id="logLive" hidden>● live</span><span id="logState"></span>
+            <label><input type="checkbox" id="logFollow" checked> auto-scroll</label></div>
+          <pre id="logPre">loading…</pre>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ Page 3: Settings ============ -->
+  <section id="pageSettings" hidden>
+    <div class="page-head"><h1>Settings</h1></div>
+    <div class="settings">
+      <div class="card">
+        <h2 class="sec">Default generation settings</h2>
+        <form id="settingsForm" novalidate>
+          <div class="row2">
+            <div><label for="sProvider">Provider</label><select id="sProvider"></select></div>
+            <div><label for="sModel">Model</label><input type="text" id="sModel" list="modelpresets" autocomplete="off"></div>
+          </div>
+          <div class="row3">
+            <div><label for="sIters">Iterations</label><input type="number" id="sIters" min="1" max="10"></div>
+            <div><label for="sMode">Input mode</label>
+              <select id="sMode"><option value="auto">auto</option><option value="single">single</option><option value="multiview">multiview</option></select></div>
+            <div><label for="sEffort">Effort</label>
+              <select id="sEffort"><option value="">default</option><option value="low">low</option><option value="medium">medium</option><option value="high">high</option></select></div>
+          </div>
+          <div class="row2">
+            <div><label for="sRepairs">Max repairs per iteration</label><input type="number" id="sRepairs" min="0" max="10"></div>
+            <div><label for="sImgSize">Max image size (long edge, px)</label><input type="number" id="sImgSize" min="256" max="4096" step="64"></div>
+          </div>
+          <div class="checkrow"><label class="check"><input type="checkbox" id="sPostprocess" checked> Blender post-process (bevel, normals, PBR, studio render)</label></div>
+          <div class="actions"><button type="submit" class="primary">Save</button><button type="button" id="sReset">Reset to defaults</button></div>
+          <div class="msg" id="sMsg"></div>
+        </form>
+        <div class="defaults-note">Saved in this browser (localStorage) and applied automatically when you open “+ New Job”.</div>
+      </div>
+      <div class="card">
+        <h2 class="sec">Server &amp; service info</h2>
+        <div class="kv" id="serverInfo"><span class="muted">loading…</span></div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<datalist id="modelpresets">
+  <option value="gpt-6.2-sol"></option>
+  <option value="gpt-6.3-astra"></option>
+  <option value="gpt-6.1-terra"></option>
+  <option value="gpt-6-luna"></option>
+  <option value="claude-opus-5-6"></option>
+  <option value="claude-opus-5-5"></option>
+  <option value="gemini-4-neon"></option>
+  <option value="gemini-4-hydrogen"></option>
+</datalist>
+
+<!-- ============ New Job modal ============ -->
+<div class="overlay" id="modal" hidden>
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+    <div class="modal-head"><h2 id="modalTitle">New job</h2><button type="button" id="modalClose" aria-label="Close">×</button></div>
+    <form id="jobform" novalidate>
+      <div class="drop" id="drop" tabindex="0" role="button" aria-label="Choose or drop an image">
+        <img id="preview" alt="" hidden>
+        <div id="droptext">Drop an image here, paste, or <u>click to choose</u><br><span style="font-size:12px">PNG, JPG or WebP — single view or multi-view collage</span></div>
+        <div class="fname" id="fname"></div>
+      </div>
+      <input type="file" id="image" accept="image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp" hidden>
+      <label for="provider">Provider</label>
+      <select id="provider"></select>
+      <label for="model">Model</label>
+      <input type="text" id="model" list="modelpresets" placeholder="e.g. gpt-6.2-sol" autocomplete="off">
+      <div class="row3">
+        <div><label for="iters">Iterations</label><input type="number" id="iters" min="1" max="10"></div>
+        <div><label for="input_mode">Input mode</label>
+          <select id="input_mode"><option value="auto">auto</option><option value="single">single</option><option value="multiview">multiview</option></select></div>
+        <div><label for="effort">Effort</label>
+          <select id="effort"><option value="">default</option><option value="low">low</option><option value="medium">medium</option><option value="high">high</option></select></div>
+      </div>
+      <div class="row2">
+        <div><label for="max_repairs">Max repairs</label><input type="number" id="max_repairs" min="0" max="10"></div>
+        <div><label for="max_image_size">Max image size (px)</label><input type="number" id="max_image_size" min="256" max="4096" step="64"></div>
+      </div>
+      <div class="checkrow"><label class="check"><input type="checkbox" id="postprocess" checked> Blender post-process (bevel, normals, PBR, studio render)</label></div>
+      <label for="prompt">Prompt (optional)</label>
+      <textarea id="prompt" placeholder="Extra description of the object, details or materials to keep"></textarea>
+      <div class="defaults-note" id="modalDefaults"></div>
+      <div class="modal-actions"><button type="button" id="modalCancel">Cancel</button><button type="submit" class="primary" id="submitBtn">Generate 3D model</button></div>
+      <div class="msg" id="formmsg"></div>
+    </form>
+  </div>
+</div>
+
+<script>
+(function () {
+  "use strict";
+  var $ = function (id) { return document.getElementById(id); };
+  var PROVIDERS = ["openai", "anthropic", "gemini"];
+  var DEFAULT_MODELS = { openai: "gpt-6.2-sol", anthropic: "claude-opus-5-6", gemini: "gemini-4-neon" };
+  var DL_FILES = ["model.glb", "model_raw.glb", "model.sculta", "build.py", "preview_sheet.png", "metrics.json", "rig.json"];
+  var SETTINGS_KEY = "sculta.settings.v03";
+  var FACTORY = { provider: "openai", model: "", iters: 3, input_mode: "auto", effort: "", max_repairs: 3, max_image_size: 1600, postprocess: true };
+  var state = {
+    health: null, jobs: [], timer: null, route: null, jobId: null, detail: null,
+    filterStatus: "all", filterProv: "all",
+    file: null, previewUrl: null, tab: "compare", mvState: "idle",
+    shownInput: "", shownSheet: "", shownGlb: "",
+    iterations: [], iterSel: null, iterKind: "sheet", iterSig: "",
+  };
+
+  function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
+  function fmtDur(s) {
+    if (s == null || !isFinite(s) || s < 0) return "";
+    s = Math.round(s);
+    if (s < 60) return s + "s";
+    var m = Math.floor(s / 60), r = s % 60;
+    if (m < 60) return m + "m " + (r < 10 ? "0" : "") + r + "s";
+    return Math.floor(m / 60) + "h " + (m % 60) + "m";
+  }
+  function elapsed(j) {
+    if (!j) return null;
+    var start = j.started_at || j.created_at;
+    if (!start) return null;
+    var end = j.finished_at || (isActive(j) ? Date.now() / 1000 : null);
+    return end ? end - start : null;
+  }
+  function fmtNum(n) { return typeof n === "number" ? n.toLocaleString("en-US") : String(n); }
+  function fmtBytes(n) {
+    if (typeof n !== "number") return "";
+    if (n < 1024) return n + " B";
+    if (n < 1048576) return (n / 1024).toFixed(1) + " KB";
+    return (n / 1048576).toFixed(2) + " MB";
+  }
+  function fmtTime(t) { return t ? new Date(t * 1000).toLocaleString() : ""; }
+  function glbStats(j) { return (j && j.metrics && j.metrics.glb) || null; }
+  function isActive(j) { return !!j && (j.status === "queued" || j.status === "running"); }
+  async function getJSON(url) {
+    var r = await fetch(url, { cache: "no-store" });
+    if (!r.ok) { var e = new Error("HTTP " + r.status); e.status = r.status; throw e; }
+    return r.json();
+  }
+
+  // ---------------- settings (localStorage) ----------------
+  function loadSettings() {
+    var s = Object.assign({}, FACTORY);
+    try { var raw = localStorage.getItem(SETTINGS_KEY); if (raw) Object.assign(s, JSON.parse(raw) || {}); } catch (e) {}
+    if (PROVIDERS.indexOf(s.provider) < 0) s.provider = FACTORY.provider;
+    return s;
+  }
+  function saveSettings(s) { try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(s)); } catch (e) {} }
+  function modelFor(s, provider) { return s.model && s.provider === provider ? s.model : (DEFAULT_MODELS[provider] || ""); }
+
+  // ---------------- router ----------------
+  function parseRoute() {
+    var p = location.pathname.replace(/\/+$/, "");
+    if (p === "/dashboard/settings") return { page: "settings" };
+    var m = p.match(/^\/dashboard\/jobs\/([^\/]+)$/);
+    if (m) return { page: "detail", id: decodeURIComponent(m[1]) };
+    return { page: "jobs" };
+  }
+  function navigate(url, replace) {
+    if (replace) history.replaceState({}, "", url); else history.pushState({}, "", url);
+    render();
+  }
+  document.addEventListener("click", function (e) {
+    var a = e.target.closest && e.target.closest("a[data-link]");
+    if (!a || e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    e.preventDefault();
+    navigate(a.getAttribute("href"));
+  });
+  window.addEventListener("popstate", render);
+
+  function render() {
+    var r = parseRoute();
+    var changed = !state.route || state.route.page !== r.page || state.route.id !== r.id;
+    state.route = r;
+    $("pageJobs").hidden = r.page !== "jobs";
+    $("pageDetail").hidden = r.page !== "detail";
+    $("pageSettings").hidden = r.page !== "settings";
+    document.querySelectorAll("nav.tabs-nav a").forEach(function (a) {
+      a.classList.toggle("active", a.dataset.nav === (r.page === "settings" ? "settings" : "jobs"));
+    });
+    document.title = (r.page === "settings" ? "Settings" : r.page === "detail" ? "Job " + r.id.slice(0, 8) : "Jobs") + " · sculta-gen";
+    if (changed) {
+      closeModal();
+      if (r.page === "detail") resetDetail(r.id);
+      if (r.page === "settings") fillSettingsForm();
+      window.scrollTo(0, 0);
+    }
+    snapshot();
+  }
+
+  // ---------------- health / top bar ----------------
+  function badge(text, cls) { var b = el("span", "badge " + (cls || "")); b.appendChild(el("span", "dot")); b.appendChild(document.createTextNode(text)); return b; }
+  async function loadHealth() {
+    var sb = $("statusbadges"), pb = $("provbadges");
+    try {
+      var h = await getJSON("/health");
+      state.health = h;
+      sb.replaceChildren(badge("online", "on"), badge(h.sculta_version ? h.sculta_version : "sculta not found", h.sculta_version ? "" : "bad"));
+      $("appver").textContent = h.version ? "v" + h.version : "";
+      pb.replaceChildren();
+      var cfg = h.providers_configured || {};
+      (h.providers || PROVIDERS).forEach(function (p) { pb.appendChild(badge(p + (cfg[p] ? "" : " · no key"), cfg[p] ? "on" : "off")); });
+      if (state.route && state.route.page === "settings") renderServerInfo();
+    } catch (e) {
+      sb.replaceChildren(badge("offline", "bad"));
+    }
+  }
+  function fillProviderSelect(sel, selected) {
+    var cfg = (state.health && state.health.providers_configured) || {};
+    sel.replaceChildren();
+    PROVIDERS.forEach(function (p) {
+      var o = el("option", null, state.health ? p + (cfg[p] ? " (key configured)" : " (no API key)") : p);
+      o.value = p; sel.appendChild(o);
+    });
+    if (selected) sel.value = selected;
+  }
+
+  // ---------------- live updates (WebSocket, no polling) ----------------
+  var live = { ws: null, delay: 1000, timer: null, gen: 0 };
+  function setLive(stateName) {
+    var b = $("liveBadge");
+    if (!b) return;
+    b.replaceChildren(badge(stateName === "live" ? "live" : "reconnecting…", stateName === "live" ? "on" : "warn"));
+  }
+  async function snapshot() {
+    try {
+      var list = await getJSON("/jobs?limit=200");
+      state.jobs = Array.isArray(list) ? list : [];
+    } catch (e) { /* keep last known list */ }
+    var r = state.route || parseRoute();
+    if (r.page === "jobs") renderJobs();
+    if (r.page === "detail") await loadDetail(r.id);
+  }
+  function connectLive() {
+    if (live.timer) { clearTimeout(live.timer); live.timer = null; }
+    var gen = ++live.gen;
+    var proto = location.protocol === "https:" ? "wss://" : "ws://";
+    var ws;
+    try { ws = new WebSocket(proto + location.host + "/ws"); } catch (e) { scheduleReconnect(); return; }
+    live.ws = ws;
+    ws.onopen = function () {
+      if (gen !== live.gen) return;
+      live.delay = 1000;
+      setLive("live");
+      loadHealth();
+      snapshot(); // one-shot sync of current state; afterwards only WebSocket messages update the UI
+    };
+    ws.onmessage = function (ev) {
+      var msg;
+      try { msg = JSON.parse(ev.data); } catch (e) { return; }
+      if (msg.type === "job_update" && msg.job) onJobUpdate(msg.job);
+      else if (msg.type === "job_log") onJobLog(msg.job_id, msg.line);
+    };
+    ws.onclose = function () { if (gen === live.gen) scheduleReconnect(); };
+    ws.onerror = function () { try { ws.close(); } catch (e) {} };
+  }
+  function scheduleReconnect() {
+    setLive("reconnecting");
+    if (live.timer) clearTimeout(live.timer);
+    live.timer = setTimeout(connectLive, live.delay);
+    live.delay = Math.min(10000, live.delay * 2);
+  }
+  function onJobUpdate(j) {
+    var idx = -1;
+    for (var i = 0; i < state.jobs.length; i++) if (state.jobs[i].job_id === j.job_id) { idx = i; break; }
+    if (idx >= 0) state.jobs[idx] = j; else state.jobs.unshift(j);
+    var r = state.route;
+    if (r && r.page === "jobs") renderJobs();
+    if (r && r.page === "detail" && r.id === j.job_id) {
+      applyDetail(j);
+      loadIterations(j.job_id, j);
+    }
+  }
+  function onJobLog(jobId, line) {
+    var r = state.route;
+    if (!r || r.page !== "detail" || r.id !== jobId || typeof line !== "string") return;
+    var pre = $("logPre");
+    var follow = $("logFollow").checked;
+    var atBottom = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 8;
+    if (pre.textContent === "(empty)" || pre.textContent === "") pre.textContent = line;
+    else pre.textContent += "\n" + line;
+    if (follow || atBottom) pre.scrollTop = pre.scrollHeight;
+    $("logState").textContent = "· live " + new Date().toLocaleTimeString();
+  }
+
+  // ---------------- Page 1: jobs list ----------------
+  function renderFilters() {
+    var sf = $("statusFilters"); sf.replaceChildren();
+    [["all", "All"], ["queued", "Queued"], ["running", "Running"], ["completed", "Completed"], ["failed", "Failed"]].forEach(function (kv) {
+      var n = kv[0] === "all" ? state.jobs.length : state.jobs.filter(function (j) { return j.status === kv[0]; }).length;
+      var b = el("button", state.filterStatus === kv[0] ? "active" : "", kv[1] + " " + n);
+      b.type = "button"; b.addEventListener("click", function () { state.filterStatus = kv[0]; renderJobs(); });
+      sf.appendChild(b);
+    });
+    var pf = $("provFilters"); pf.replaceChildren();
+    var provs = PROVIDERS.filter(function (p) { return state.jobs.some(function (j) { return j.provider === p; }); });
+    if (provs.length > 1 || (state.filterProv !== "all")) {
+      pf.appendChild(el("span", "sep"));
+      ["all"].concat(provs).forEach(function (p) {
+        var b = el("button", state.filterProv === p ? "active" : "", p === "all" ? "All providers" : p);
+        b.type = "button"; b.addEventListener("click", function () { state.filterProv = p; renderJobs(); });
+        pf.appendChild(b);
+      });
+    }
+  }
+  function thumb(url, label, cls) {
+    var t = el("div", "t" + (cls ? " " + cls : ""));
+    if (url) { var img = el("img"); img.src = url; img.alt = label; img.loading = "lazy"; t.appendChild(img); }
+    else t.appendChild(el("span", "none", "—"));
+    t.appendChild(el("span", "lbl", label));
+    return t;
+  }
+  function renderJobs() {
+    renderFilters();
+    var grid = $("jobsGrid");
+    var jobs = state.jobs.filter(function (j) {
+      return (state.filterStatus === "all" || j.status === state.filterStatus) && (state.filterProv === "all" || j.provider === state.filterProv);
+    });
+    $("jobsEmpty").hidden = jobs.length > 0;
+    if (!jobs.length && state.jobs.length) $("jobsEmpty").textContent = "No jobs match these filters.";
+    else if (!jobs.length) $("jobsEmpty").innerHTML = "No jobs yet. Click <b>+ New Job</b> to generate your first 3D model.";
+    var frag = document.createDocumentFragment();
+    jobs.forEach(function (j) {
+      var a = el("a", "jcard"); a.href = "/dashboard/jobs/" + encodeURIComponent(j.job_id); a.setAttribute("data-link", "");
+      var f = j.files || {};
+      var th = el("div", "thumbs");
+      th.appendChild(thumb(f["input_normalized.png"], "input"));
+      th.appendChild(thumb(f["preview_sheet.png"], "render", "sheet"));
+      a.appendChild(th);
+      var body = el("div", "jbody");
+      var r1 = el("div", "jrow");
+      r1.appendChild(el("span", "pill " + (j.status || ""), j.status || "?"));
+      r1.appendChild(el("span", "title", (j.provider || "?") + " / " + (j.model || "?")));
+      r1.appendChild(el("span", "time", fmtDur(elapsed(j))));
+      body.appendChild(r1);
+      var m = el("div", "jmeta");
+      var it = j.iteration ? "iter " + j.iteration + (j.iters ? "/" + j.iters : "") : "";
+      m.appendChild(el("span", null, [it, j.stage].filter(Boolean).join(" · ") || "—"));
+      var g = glbStats(j);
+      if (g && typeof g.faces === "number") m.appendChild(el("span", null, fmtNum(g.faces) + " faces"));
+      if (g && typeof g.watertight === "boolean") m.appendChild(el("span", "pill " + (g.watertight ? "wt-ok" : "wt-no"), g.watertight ? "watertight" : "not watertight"));
+      if (j.metrics) m.appendChild(el("span", "jcost", "est. " + (Object.prototype.hasOwnProperty.call(j.metrics, "cost_usd") ? fmtCost(j.metrics.cost_usd) : "n/a")));
+      body.appendChild(m);
+      var m2 = el("div", "jmeta");
+      m2.appendChild(el("span", "mono", j.job_id.slice(0, 8)));
+      m2.appendChild(el("span", null, fmtTime(j.created_at)));
+      body.appendChild(m2);
+      a.appendChild(body);
+      frag.appendChild(a);
+    });
+    grid.replaceChildren(frag);
+  }
+  setInterval(function () { // tick elapsed timers locally (no requests)
+    if (!state.route) return;
+    if (state.route.page === "jobs" && state.jobs.some(isActive)) renderJobs();
+    if (state.route.page === "detail" && isActive(state.detail)) $("dElapsed").textContent = elapsedText(state.detail);
+  }, 1000);
+
+  // ---------------- New Job modal ----------------
+  var drop = $("drop"), fileInput = $("image");
+  function formMsg(text, cls) { var m = $("formmsg"); m.textContent = text; m.className = "msg " + (cls || ""); }
+  function clearFile() {
+    state.file = null; fileInput.value = "";
+    if (state.previewUrl) { URL.revokeObjectURL(state.previewUrl); state.previewUrl = null; }
+    $("preview").hidden = true; $("preview").removeAttribute("src"); $("droptext").hidden = false; $("fname").textContent = "";
+  }
+  function setFile(f) {
+    if (!f) return;
+    var okType = /^image\/(png|jpeg|webp)$/.test(f.type) || /\.(png|jpe?g|webp)$/i.test(f.name || "");
+    if (!okType) { formMsg("Please choose a PNG, JPG or WebP image.", "err"); return; }
+    state.file = f;
+    if (state.previewUrl) URL.revokeObjectURL(state.previewUrl);
+    state.previewUrl = URL.createObjectURL(f);
+    $("preview").src = state.previewUrl; $("preview").hidden = false;
+    $("droptext").hidden = true;
+    $("fname").textContent = (f.name || "image") + " · " + fmtBytes(f.size);
+    formMsg("", "");
+  }
+  function openModal() {
+    var s = loadSettings();
+    clearFile();
+    fillProviderSelect($("provider"), s.provider);
+    $("model").value = modelFor(s, $("provider").value);
+    $("iters").value = s.iters; $("input_mode").value = s.input_mode; $("effort").value = s.effort || "";
+    $("max_repairs").value = s.max_repairs; $("max_image_size").value = s.max_image_size;
+    $("postprocess").checked = s.postprocess !== false;
+    $("prompt").value = "";
+    var saved = false; try { saved = !!localStorage.getItem(SETTINGS_KEY); } catch (e) {}
+    $("modalDefaults").innerHTML = "";
+    $("modalDefaults").appendChild(document.createTextNode(saved ? "Pre-filled from your saved Settings defaults. " : "Pre-filled with default settings. "));
+    var a = el("a", null, "Change defaults"); a.href = "/dashboard/settings"; a.setAttribute("data-link", "");
+    $("modalDefaults").appendChild(a);
+    formMsg("", "");
+    $("modal").hidden = false;
+    document.body.style.overflow = "hidden";
+    setTimeout(function () { drop.focus(); }, 30);
+  }
+  function closeModal() { $("modal").hidden = true; document.body.style.overflow = ""; }
+  $("newJobBtn").addEventListener("click", openModal);
+  $("modalClose").addEventListener("click", closeModal);
+  $("modalCancel").addEventListener("click", closeModal);
+  $("modal").addEventListener("mousedown", function (e) { if (e.target === $("modal")) closeModal(); });
+  document.addEventListener("keydown", function (e) { if (e.key === "Escape" && !$("modal").hidden) closeModal(); });
+  drop.addEventListener("click", function () { fileInput.click(); });
+  drop.addEventListener("keydown", function (e) { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); fileInput.click(); } });
+  fileInput.addEventListener("change", function () { setFile(fileInput.files[0]); });
+  ["dragenter", "dragover"].forEach(function (ev) { drop.addEventListener(ev, function (e) { e.preventDefault(); drop.classList.add("over"); }); });
+  ["dragleave", "drop"].forEach(function (ev) { drop.addEventListener(ev, function (e) { e.preventDefault(); drop.classList.remove("over"); }); });
+  drop.addEventListener("drop", function (e) { if (e.dataTransfer && e.dataTransfer.files.length) setFile(e.dataTransfer.files[0]); });
+  document.addEventListener("paste", function (e) {
+    if ($("modal").hidden) return;
+    var items = (e.clipboardData && e.clipboardData.items) || [];
+    for (var i = 0; i < items.length; i++) if (items[i].type.indexOf("image/") === 0) { setFile(items[i].getAsFile()); break; }
+  });
+  $("provider").addEventListener("change", function () { $("model").value = modelFor(loadSettings(), $("provider").value); });
+
+  $("jobform").addEventListener("submit", async function (e) {
+    e.preventDefault();
+    if (!state.file) { formMsg("Choose an input image first.", "err"); return; }
+    var provider = $("provider").value, model = $("model").value.trim();
+    if (!provider) { formMsg("No provider selected.", "err"); return; }
+    if (!model) { formMsg("Enter a model name.", "err"); return; }
+    var iters = parseInt($("iters").value, 10);
+    if (!(iters >= 1 && iters <= 10)) { formMsg("Iterations must be between 1 and 10.", "err"); return; }
+    var fd = new FormData();
+    fd.append("image", state.file, state.file.name || "input.png");
+    fd.append("provider", provider);
+    fd.append("model", model);
+    fd.append("iters", String(iters));
+    fd.append("input_mode", $("input_mode").value);
+    if ($("effort").value) fd.append("effort", $("effort").value);
+    if ($("prompt").value.trim()) fd.append("prompt", $("prompt").value.trim());
+    var rep = parseInt($("max_repairs").value, 10); if (rep >= 0) fd.append("max_repairs", String(rep));
+    var mis = parseInt($("max_image_size").value, 10); if (mis >= 64) fd.append("max_image_size", String(mis));
+    fd.append("postprocess", $("postprocess").checked ? "true" : "false");
+    $("submitBtn").disabled = true; formMsg("Uploading…", "");
+    try {
+      var r = await fetch("/jobs", { method: "POST", body: fd });
+      var body = null; try { body = await r.json(); } catch (err) {}
+      if (r.status !== 202) {
+        var d = body && body.detail;
+        formMsg("Error " + r.status + ": " + (typeof d === "string" ? d : JSON.stringify(d || body || "")), "err");
+        return;
+      }
+      closeModal();
+      navigate("/dashboard/jobs/" + encodeURIComponent(body.job_id));
+    } catch (err) {
+      formMsg("Request failed: " + err.message, "err");
+    } finally {
+      $("submitBtn").disabled = false;
+    }
+  });
+
+  // ---------------- Page 2: job detail ----------------
+  function resetDetail(id) {
+    state.jobId = id; state.detail = null; state.tab = "compare";
+    state.shownInput = ""; state.shownSheet = ""; state.shownGlb = "";
+    state.iterations = []; state.iterSel = null; state.iterKind = "sheet"; state.iterSig = "";
+    $("dCrumb").textContent = id.slice(0, 8);
+    $("dLink").value = location.origin + "/dashboard/jobs/" + id;
+    $("dMissing").hidden = true; $("dBody").hidden = true;
+    $("logPre").textContent = "loading…";
+    setTab("compare");
+  }
+  function elapsedText(j) { return fmtDur(elapsed(j)) + (j.created_at ? " · " + fmtTime(j.created_at) : ""); }
+  function setImg(imgId, phId, linkId, url, key) {
+    var img = $(imgId), ph = $(phId), a = $(linkId);
+    if (!url) { img.hidden = true; ph.hidden = false; a.hidden = true; state[key] = ""; return; }
+    if (state[key] !== url) { img.src = url; state[key] = url; }
+    img.hidden = false; ph.hidden = true; a.hidden = false; a.href = url;
+  }
+  async function loadDetail(id) {
+    var j;
+    try { j = await getJSON("/jobs/" + encodeURIComponent(id)); }
+    catch (e) {
+      if (state.route && state.route.id === id && e.status === 404) { $("dMissing").hidden = false; $("dBody").hidden = true; }
+      return;
+    }
+    if (!state.route || state.route.page !== "detail" || state.route.id !== id) return;
+    await applyDetail(j, true);
+  }
+  async function applyDetail(j, withLog) {
+    var id = j.job_id;
+    if (!state.route || state.route.page !== "detail" || state.route.id !== id) return;
+    state.detail = j;
+    $("dMissing").hidden = true; $("dBody").hidden = false;
+    var st = $("dStatus"); st.className = "pill " + (j.status || ""); st.textContent = j.status || "?";
+    $("dModel").textContent = (j.provider || "?") + " / " + (j.model || "?");
+    var it = j.iteration ? "iteration " + j.iteration + (j.iters ? "/" + j.iters : "") : "";
+    $("dStage").textContent = [it, j.stage].filter(Boolean).join(" · ");
+    $("dElapsed").textContent = elapsedText(j);
+    var pr = $("dProgress");
+    if (isActive(j) && j.iters) { pr.hidden = false; pr.firstElementChild.style.width = Math.min(100, Math.round(100 * (j.iteration || 0) / j.iters)) + "%"; }
+    else pr.hidden = true;
+    var eb = $("dError");
+    if (j.error) { eb.hidden = false; eb.textContent = j.error; } else { eb.hidden = true; }
+
+    var f = j.files || {};
+    setImg("imgInput", "phInput", "lnkInput", f["input_normalized.png"] || "", "shownInput");
+    setImg("imgSheet", "phSheet", "lnkSheet", f["preview_sheet.png"] || "", "shownSheet");
+
+    var dl = $("downloads"); dl.replaceChildren();
+    DL_FILES.forEach(function (name) {
+      if (name === "build.py" && !f[name] && !j.has_build_py) return; // only for jobs built from build.py
+      if (name === "model_raw.glb" && !f[name]) return; // only when Blender post-process was applied
+      var href = f[name] || (name === "build.py" && j.has_build_py ? "/jobs/" + encodeURIComponent(id) + "/build.py" : "");
+      if (href) { var a = el("a", null, "↓ " + name); a.href = href; a.setAttribute("download", name); dl.appendChild(a); }
+      else dl.appendChild(el("span", "na", "↓ " + name));
+    });
+    renderConnectivity(j);
+    renderMetrics(j);
+    if (state.tab === "3d") render3D(j);
+    await loadIterations(id, j);
+    if (withLog) await loadLog(id, j);
+  }
+  function metric(k, v) { var m = el("div", "metric"); m.appendChild(el("div", "k", k)); m.appendChild(el("div", "v", v)); return m; }
+
+  function fmtCost(v) { return typeof v === "number" && isFinite(v) ? "$" + v.toFixed(4) : "n/a"; }
+  function renderCost(j) {
+    var box = $("costBox"); if (!box) return;
+    box.replaceChildren();
+    var m = j && j.metrics;
+    if (!m || !Array.isArray(m.calls) || !m.calls.length) return;
+    var hasCost = Object.prototype.hasOwnProperty.call(m, "cost_usd");
+    var det = el("details", "costbox"); det.open = true;
+    var sum = el("summary"); sum.appendChild(el("span", null, "Cost & Token Breakdown"));
+    sum.appendChild(el("span", "tot", hasCost ? fmtCost(m.cost_usd) + (typeof m.cost_usd === "number" ? " est." : "") : "n/a"));
+    det.appendChild(sum);
+    var wrap = el("div", "cwrap");
+    var tbl = el("table", "cost");
+    var hr = el("tr");
+    ["Step", "Input", "Cached", "Output", "Time", "Est. cost"].forEach(function (t) { hr.appendChild(el("th", null, t)); });
+    var thead = el("thead"); thead.appendChild(hr); tbl.appendChild(thead);
+    var tb = el("tbody");
+    var tot = { i: 0, c: 0, o: 0, t: 0 };
+    var prov = m.provider;
+    m.calls.forEach(function (c) {
+      var inp = +c.input_tokens || 0, cached = +c.cached_tokens || 0, out = +c.output_tokens || 0;
+      var unc = prov === "anthropic" ? (c.uncached_input_tokens != null ? +c.uncached_input_tokens : Math.max(0, inp - cached - (+c.cache_write_tokens || 0))) : Math.max(0, inp - cached);
+      var tr = el("tr", /repair/.test(c.tag || "") ? "rep" : null);
+      var tm = typeof c.elapsed_s === "number" ? c.elapsed_s.toFixed(1) + " s" : "—";
+      [c.tag || "?", fmtNum(unc), fmtNum(cached), fmtNum(out), tm, hasCost ? fmtCost(c.cost_usd) : "n/a"].forEach(function (v) { tr.appendChild(el("td", null, v)); });
+      tb.appendChild(tr);
+      tot.i += unc; tot.c += cached; tot.o += out; tot.t += typeof c.elapsed_s === "number" ? c.elapsed_s : 0;
+    });
+    var tr = el("tr", "total");
+    ["Total", fmtNum(tot.i), fmtNum(tot.c), fmtNum(tot.o), tot.t.toFixed(1) + " s", hasCost ? fmtCost(m.cost_usd) : "n/a"].forEach(function (v) { tr.appendChild(el("td", null, v)); });
+    tb.appendChild(tr);
+    tbl.appendChild(tb); wrap.appendChild(tbl);
+    var sp = el("div", "costsplit");
+    var cb = m.cost_breakdown;
+    if (cb && typeof cb === "object") {
+      [["Input", cb.input_usd], ["Cached", cb.cached_usd], ["Output", cb.output_usd]].forEach(function (kv) {
+        var s = el("span"); s.appendChild(document.createTextNode(kv[0] + " ")); s.appendChild(el("b", null, fmtCost(kv[1]))); sp.appendChild(s);
+      });
+      if (cb.pricing_per_1m) sp.appendChild(el("span", null, "USD / 1M tokens: in " + cb.pricing_per_1m.input + " · cached " + cb.pricing_per_1m.cached_input + " · out " + cb.pricing_per_1m.output));
+    } else {
+      sp.appendChild(el("span", null, hasCost ? "No price is known for this model, so the cost is not estimated." : "This job was generated before cost estimates were added."));
+    }
+    wrap.appendChild(sp);
+    det.appendChild(wrap);
+    box.appendChild(det);
+  }
+  function renderConnectivity(j) {
+    var c = $("dConn"), b = $("dBuilder");
+    var conn = j.connectivity || (j.metrics && j.metrics.connectivity) || null;
+    if (conn && conn.status && conn.status !== "error" && typeof conn.total_parts === "number") {
+      var fl = Array.isArray(conn.floating_parts) ? conn.floating_parts : [];
+      var n = typeof conn.floating_count === "number" ? conn.floating_count : fl.length;
+      c.hidden = false;
+      c.className = "pill " + (n ? "conn-warn" : "conn-ok");
+      c.textContent = n ? (n + " floating part" + (n === 1 ? "" : "s")) : "0 floating parts";
+      var tip = conn.total_parts + " parts, " + conn.connected_components + " connected component" + (conn.connected_components === 1 ? "" : "s");
+      if (n) tip += "\n" + fl.map(function (f) { return "• " + f.name + " — gap " + f.gap + " to " + f.nearest_part; }).join("\n");
+      c.title = tip;
+    } else { c.hidden = true; c.title = ""; }
+    var used = j.builder_used || (j.metrics && j.metrics.builder_used);
+    if (used) { b.hidden = false; b.textContent = used === "python" ? "Python builder" : "raw .sculta"; b.title = "How the final model was authored"; }
+    else b.hidden = true;
+    var pb = $("dPost");
+    if (pb) {
+      var pp = (typeof j.postprocess === "boolean") ? j.postprocess : (j.metrics && typeof j.metrics.postprocess === "boolean" ? j.metrics.postprocess : null);
+      var st = j.postprocess_stats || (j.metrics && j.metrics.postprocess_stats) || null;
+      if (pp === null) { pb.hidden = true; }
+      else {
+        pb.hidden = false;
+        if (pp && st && st.applied === false && j.status === "completed") {
+          pb.textContent = "Raw sculta"; pb.className = "pill post raw";
+          pb.title = "Blender post-process was requested but not applied" + (st.fallback_reason ? ": " + st.fallback_reason : "");
+        } else if (pp) {
+          pb.textContent = "Blender post-process"; pb.className = "pill post on";
+          var tip = "Bevel, smooth normals, PBR polish";
+          if (st && typeof st.postprocess_elapsed_s === "number") tip += " · " + st.postprocess_elapsed_s + " s";
+          if (st && st.final_render === "blender_cycles") tip += " · Cycles studio render" + (typeof st.render_elapsed_s === "number" ? " " + st.render_elapsed_s + " s" : "");
+          if (st && st.blender_version) tip += " · Blender " + st.blender_version;
+          pb.title = tip;
+        } else { pb.textContent = "Raw sculta"; pb.className = "pill post raw"; pb.title = "Blender post-process disabled for this job"; }
+      }
+    }
+  }
+  function renderMetrics(j) {
+    var box = $("metrics"), m = j.metrics;
+    box.replaceChildren();
+    if (!m) { box.appendChild(el("div", "muted", isActive(j) ? "Metrics will appear when the job finishes." : "No metrics.")); $("metricsPre").textContent = ""; if ($("costBox")) $("costBox").replaceChildren(); return; }
+    var g = m.glb || {};
+    [["Faces", typeof g.faces === "number" ? fmtNum(g.faces) : "—"],
+     ["Triangles", typeof g.tris === "number" ? fmtNum(g.tris) : "—"],
+     ["Vertices", typeof g.vertices === "number" ? fmtNum(g.vertices) : "—"],
+     ["Parts", g.parts != null ? fmtNum(g.parts) : "—"],
+     ["Instances", g.instances != null ? fmtNum(g.instances) : "—"],
+     ["Watertight", typeof g.watertight === "boolean" ? (g.watertight ? "yes" : "no") : "—"],
+     ["GLB size", fmtBytes(g.glb_bytes) || "—"],
+     ["Final iteration", m.final_iteration != null ? String(m.final_iteration) : "—"],
+     ["Wall time", typeof m.wall_seconds === "number" ? fmtDur(m.wall_seconds) : "—"],
+     ["Total tokens", m.usage_total && m.usage_total.total_tokens != null ? fmtNum(m.usage_total.total_tokens) : "—"],
+     ["LLM calls", m.usage_total && m.usage_total.calls != null ? String(m.usage_total.calls) : "—"],
+     ["Est. cost", Object.prototype.hasOwnProperty.call(m, "cost_usd") ? fmtCost(m.cost_usd) : "n/a"],
+     ["Effort", m.effort || "default"]].forEach(function (kv) { box.appendChild(metric(kv[0], kv[1])); });
+    $("metricsPre").textContent = JSON.stringify(m, null, 2);
+    renderCost(j);
+  }
+
+  function setTab(tab) {
+    state.tab = tab;
+    document.querySelectorAll("#viewTabs button").forEach(function (x) { x.classList.toggle("active", x.dataset.tab === tab); });
+    $("tabCompare").hidden = tab !== "compare";
+    $("tab3d").hidden = tab !== "3d";
+    $("tabIters").hidden = tab !== "iters";
+  }
+  document.querySelectorAll("#viewTabs button").forEach(function (b) {
+    b.addEventListener("click", function () {
+      setTab(b.dataset.tab);
+      if (state.tab === "3d" && state.detail) render3D(state.detail);
+      if (state.tab === "iters") renderIterations();
+    });
+  });
+
+  // ---------------- 3D studio viewer (Three.js, lazy from CDN) ----------------
+  var THREE_CDN = "https://esm.sh/three@0.170.0";
+  var studio = { T: null, OrbitControls: null, GLTFLoader: null, state: "idle", renderer: null, scene: null, camera: null,
+                 controls: null, model: null, grid: null, raf: 0, key: "", rig: null, clock: 0, lastT: 0,
+                 wire: false, spinMaster: false, ro: null, home: null, jobId: null };
+  var SWATCHES = [["Yellow", "#f2c230"], ["Red", "#c8281e"], ["Blue", "#1f5fbf"], ["Graphite", "#3a3d42"], ["White", "#ececec"], ["Olive", "#5b6236"]];
+
+  function loadThree() {
+    if (studio.state === "ready" || studio.state === "loading") return;
+    studio.state = "loading";
+    var timer = setTimeout(function () { if (studio.state === "loading") { studio.state = "failed"; refreshStudio(); } }, 20000);
+    Promise.all([
+      import(THREE_CDN),
+      import(THREE_CDN + "/examples/jsm/controls/OrbitControls.js"),
+      import(THREE_CDN + "/examples/jsm/loaders/GLTFLoader.js"),
+      import(THREE_CDN + "/examples/jsm/environments/RoomEnvironment.js").catch(function () { return null; }),
+    ]).then(function (mods) {
+      clearTimeout(timer);
+      studio.T = mods[0]; studio.OrbitControls = mods[1].OrbitControls; studio.GLTFLoader = mods[2].GLTFLoader;
+      studio.RoomEnvironment = mods[3] && mods[3].RoomEnvironment ? mods[3].RoomEnvironment : null;
+      studio.state = "ready"; refreshStudio();
+    }).catch(function () { clearTimeout(timer); studio.state = "failed"; refreshStudio(); });
+  }
+  function refreshStudio() { if (state.detail && state.tab === "3d") render3D(state.detail, true); }
+
+  function disposeStudioModel() {
+    if (studio.model && studio.scene) {
+      studio.scene.remove(studio.model);
+      studio.model.traverse(function (o) {
+        if (o.geometry) o.geometry.dispose();
+        var ms = Array.isArray(o.material) ? o.material : (o.material ? [o.material] : []);
+        ms.forEach(function (m) { for (var k in m) { var v = m[k]; if (v && v.isTexture) v.dispose(); } m.dispose(); });
+      });
+    }
+    studio.model = null; studio.rig = null;
+  }
+
+  function ensureStudio() {
+    var T = studio.T, host = $("viewerHost");
+    if (studio.renderer) { if (studio.renderer.domElement.parentNode !== host) host.appendChild(studio.renderer.domElement); return; }
+    var renderer = new T.WebGLRenderer({ antialias: true, alpha: true });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.outputColorSpace = T.SRGBColorSpace;
+    renderer.toneMapping = T.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.05;
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = T.PCFSoftShadowMap;
+    host.appendChild(renderer.domElement);
+    var scene = new T.Scene();
+    var camera = new T.PerspectiveCamera(40, 1, 0.01, 1000);
+    var controls = new studio.OrbitControls(camera, renderer.domElement);
+    controls.enableDamping = true; controls.dampingFactor = 0.08;
+    scene.add(new T.HemisphereLight(0xdde6ff, 0x2a2620, 0.9));
+    var key = new T.DirectionalLight(0xfff1dc, 2.6); key.position.set(4, 7, 5); key.castShadow = true;
+    key.shadow.mapSize.set(2048, 2048); key.shadow.bias = -0.0005;
+    scene.add(key);
+    var fill = new T.DirectionalLight(0xbcd2ff, 0.9); fill.position.set(-5, 3, 2); scene.add(fill);
+    var rim = new T.DirectionalLight(0x9fb8ff, 1.2); rim.position.set(-2, 5, -6); scene.add(rim);
+    // Image-based lighting so metals, clearcoat paint and glass reflect a neutral studio room.
+    if (studio.RoomEnvironment) {
+      try {
+        var pmrem = new T.PMREMGenerator(renderer);
+        scene.environment = pmrem.fromScene(new studio.RoomEnvironment(), 0.04).texture;
+        pmrem.dispose();
+        studio.envReady = true;
+      } catch (e) { studio.envReady = false; }
+    }
+    studio.renderer = renderer; studio.scene = scene; studio.camera = camera; studio.controls = controls; studio.keyLight = key;
+    studio.ro = new ResizeObserver(resizeStudio); studio.ro.observe(host);
+    buildToolbar(host);
+    animateStudio();
+  }
+
+  function buildToolbar(host) {
+    var old = host.querySelector(".vtb"); if (old) old.remove();
+    var bar = el("div", "vtb");
+    var mk = function (label, title, fn) { var b = el("button", null, label); b.type = "button"; b.title = title || label; b.addEventListener("click", fn); bar.appendChild(b); return b; };
+    mk("Reset Camera", "Frame the model again", function () { resetCamera(); });
+    studio.btnGrid = mk("Grid", "Toggle ground grid", function () { if (studio.grid) { studio.grid.visible = !studio.grid.visible; studio.btnGrid.classList.toggle("active", studio.grid.visible); } });
+    studio.btnGrid.classList.add("active");
+    studio.btnWire = mk("Wireframe", "Toggle wireframe", function () { studio.wire = !studio.wire; studio.btnWire.classList.toggle("active", studio.wire); applyWire(); });
+    studio.btnRot = mk("Auto-Rotate", "Toggle auto-rotation", function () { var c = studio.controls; if (c) { c.autoRotate = !c.autoRotate; c.autoRotateSpeed = 1.2; studio.btnRot.classList.toggle("active", c.autoRotate); } });
+    studio.btnCtl = mk("Controls", "Show/hide rig controls", function () { var p = $("rigPanel"); p.hidden = !p.hidden; studio.btnCtl.classList.toggle("active", !p.hidden); resizeStudio(); });
+    studio.btnCtl.hidden = true;
+    host.appendChild(bar);
+    var hint = host.querySelector(".studio-hint"); if (!hint) { hint = el("div", "studio-hint", "drag to orbit · scroll to zoom · right-drag to pan"); host.appendChild(hint); }
+  }
+
+  function resizeStudio() {
+    if (!studio.renderer) return;
+    var host = $("viewerHost"), w = host.clientWidth, h = host.clientHeight;
+    if (!w || !h) return;
+    studio.renderer.setSize(w, h, false);
+    studio.camera.aspect = w / h; studio.camera.updateProjectionMatrix();
+  }
+
+  function applyWire() {
+    if (!studio.model) return;
+    studio.model.traverse(function (o) {
+      if (!o.isMesh) return;
+      (Array.isArray(o.material) ? o.material : [o.material]).forEach(function (m) { if (m) m.wireframe = studio.wire; });
+    });
+  }
+
+  function frameModel() {
+    var T = studio.T;
+    var box = new T.Box3().setFromObject(studio.model);
+    if (box.isEmpty()) return;
+    var size = box.getSize(new T.Vector3()), center = box.getCenter(new T.Vector3());
+    var radius = Math.max(size.length() / 2, 0.01);
+    var fov = studio.camera.fov * Math.PI / 180;
+    var dist = radius / Math.sin(fov / 2) * 1.05;
+    var dir = new T.Vector3(1, 0.62, 1.15).normalize();
+    studio.home = { pos: center.clone().add(dir.multiplyScalar(dist)), target: center.clone() };
+    studio.camera.near = Math.max(dist / 500, 0.001); studio.camera.far = dist * 50; studio.camera.updateProjectionMatrix();
+    // ground grid + shadow catcher at y = 0 (or model bottom if below)
+    if (studio.grid) { studio.scene.remove(studio.grid); }
+    var gy = Math.min(0, box.min.y);
+    var span = Math.max(size.x, size.z, radius) * 6;
+    var grid = new T.GridHelper(span, 40, 0x4a5a7a, 0x2a3448);
+    grid.position.set(center.x, gy, center.z);
+    grid.material.transparent = true; grid.material.opacity = 0.55;
+    studio.grid = grid; studio.scene.add(grid);
+    if (studio.shadowPlane) studio.scene.remove(studio.shadowPlane);
+    var sp = new T.Mesh(new T.PlaneGeometry(span, span), new T.ShadowMaterial({ opacity: 0.35 }));
+    sp.rotation.x = -Math.PI / 2; sp.position.set(center.x, gy - 0.001, center.z); sp.receiveShadow = true;
+    studio.shadowPlane = sp; studio.scene.add(sp);
+    var kl = studio.keyLight; kl.position.set(center.x + radius * 2, center.y + radius * 3.2, center.z + radius * 2.2); kl.target.position.copy(center); studio.scene.add(kl.target);
+    var sc = radius * 2.2; kl.shadow.camera.left = -sc; kl.shadow.camera.right = sc; kl.shadow.camera.top = sc; kl.shadow.camera.bottom = -sc; kl.shadow.camera.far = radius * 12; kl.shadow.camera.updateProjectionMatrix();
+    resetCamera();
+  }
+  function resetCamera() {
+    if (!studio.home) return;
+    studio.camera.position.copy(studio.home.pos);
+    studio.controls.target.copy(studio.home.target);
+    studio.controls.update();
+  }
+
+  function animateStudio() {
+    if (studio.raf) return;
+    var last = performance.now();
+    var loop = function (now) {
+      studio.raf = requestAnimationFrame(loop);
+      var dt = Math.min(0.1, (now - last) / 1000); last = now;
+      if (!studio.renderer || $("tab3d").hidden || $("pageDetail").hidden) return;
+      var t = now / 1000;
+      var rig = studio.rig;
+      if (rig) {
+        rig.motions.forEach(function (m) {
+          if (m.type === "spin" && m.playing) {
+            m.nodes.forEach(function (n) { n.obj.rotateOnAxis(n.axis, m.speed * 2 * Math.PI * dt); });
+          }
+        });
+        rig.lights.forEach(function (L) {
+          if (L.mode === "blink" && L.on) {
+            var pulse = 0.5 + 0.5 * Math.sin(t * 2 * Math.PI * 1.2);
+            L.mats.forEach(function (x) { x.mat.emissiveIntensity = x.base * L.intensity * (0.15 + 0.85 * pulse); });
+          }
+        });
+      }
+      studio.controls.update();
+      studio.renderer.render(studio.scene, studio.camera);
+    };
+    studio.raf = requestAnimationFrame(loop);
+  }
+
+  // ---------- rig metadata ----------
+  function axisVec(T, axis) {
+    var v = new T.Vector3(0, 0, 1);
+    if (typeof axis === "string") { var a = axis.toLowerCase(); if (a === "x") v.set(1, 0, 0); else if (a === "y") v.set(0, 1, 0); else v.set(0, 0, 1); }
+    else if (Array.isArray(axis) && axis.length === 3) v.set(+axis[0] || 0, +axis[1] || 0, +axis[2] || 0);
+    if (v.lengthSq() < 1e-12) v.set(0, 0, 1);
+    return v.normalize();
+  }
+  function findNamed(root, name) {
+    var hits = [];
+    root.traverse(function (o) { if (o.name === name) hits.push(o); });
+    var groups = hits.filter(function (o) { return o.children && o.children.length; });
+    return groups.length ? groups : hits;
+  }
+  function gameOf(o) { return o && o.userData && o.userData.game && typeof o.userData.game === "object" ? o.userData.game : null; }
+
+  function collectRig(model, rigJson) {
+    var T = studio.T;
+    var nodes = {}, mats = {};
+    if (rigJson && typeof rigJson === "object") {
+      Object.keys(rigJson.nodes || {}).forEach(function (k) { nodes[k] = rigJson.nodes[k] || {}; });
+      Object.keys(rigJson.materials || {}).forEach(function (k) { mats[k] = rigJson.materials[k] || {}; });
+    }
+    var matByName = {};
+    model.traverse(function (o) {
+      if (!o.isMesh) return;
+      (Array.isArray(o.material) ? o.material : [o.material]).forEach(function (m) {
+        if (!m) return;
+        var nm = m.name || "";
+        if (nm) (matByName[nm] = matByName[nm] || []).push(m);
+        var g = gameOf(m);
+        if (g && nm && !mats[nm]) mats[nm] = Object.assign({ tags: (m.userData && m.userData.tags) || [] }, g);
+      });
+      var gn = gameOf(o);
+      if (gn && o.name && !nodes[o.name]) nodes[o.name] = Object.assign({ tags: (o.userData && o.userData.tags) || [] }, gn);
+    });
+    model.traverse(function (o) { var g = gameOf(o); if (g && o.name && !nodes[o.name]) nodes[o.name] = g; });
+
+    var rig = { motions: [], lights: [], paints: [] };
+    Object.keys(nodes).forEach(function (name) {
+      var spec = nodes[name] || {};
+      var objs = findNamed(model, name);
+      if (!objs.length) return;
+      var label = spec.label || name;
+      if (spec.motion && spec.motion.type) {
+        var mo = spec.motion, type = String(mo.type).toLowerCase();
+        if (["hinge", "slide", "spin"].indexOf(type) >= 0) {
+          var entry = { name: name, label: label, type: type, spec: mo, nodes: objs.map(function (o) {
+            return { obj: o, axis: axisVec(T, mo.axis), q0: o.quaternion.clone(), p0: o.position.clone() };
+          }) };
+          if (type === "spin") { entry.speed = typeof mo.speed === "number" ? mo.speed : 1; entry.playing = false; }
+          else {
+            entry.min = typeof mo.min === "number" ? mo.min : 0;
+            entry.max = typeof mo.max === "number" ? mo.max : (type === "hinge" ? 90 : 1);
+            if (entry.min > entry.max) { var tmp = entry.min; entry.min = entry.max; entry.max = tmp; }
+            entry.value = typeof mo.default === "number" ? mo.default : Math.min(Math.max(0, entry.min), entry.max);
+            entry.unit = type === "hinge" ? "°" : "m";
+          }
+          rig.motions.push(entry);
+        }
+      }
+      if (spec.light) {
+        var lm = [];
+        objs.forEach(function (o) { o.traverse(function (c) { if (c.isMesh) (Array.isArray(c.material) ? c.material : [c.material]).forEach(function (m) { if (m && lm.indexOf(m) < 0) lm.push(m); }); }); });
+        if (lm.length) rig.lights.push(makeLight(name, label, spec.light, lm));
+      }
+    });
+    Object.keys(mats).forEach(function (name) {
+      var spec = mats[name] || {}, tags = spec.tags || [];
+      var list = matByName[name] || [];
+      if (!list.length) return;
+      if (spec.light || tags.indexOf("emissive") >= 0) {
+        if (!rig.lights.some(function (L) { return L.name === name; })) rig.lights.push(makeLight(name, spec.label || name, spec.light || {}, list));
+      }
+      if (tags.indexOf("paintable") >= 0) {
+        rig.paints.push({ name: name, label: spec.label || name, mats: list.map(function (m) { return { mat: m, c0: m.color.clone() }; }) });
+      }
+    });
+    return rig;
+  }
+  function makeLight(name, label, spec, list) {
+    var mode = spec && spec.mode === "blink" ? "blink" : "toggle";
+    var intensity = spec && typeof spec.intensity === "number" && spec.intensity > 0 ? spec.intensity : 1;
+    return { name: name, label: label, mode: mode, intensity: intensity, on: true,
+             mats: list.map(function (m) { return { mat: m, base: m.emissiveIntensity == null ? 1 : m.emissiveIntensity,
+                                                    e0: m.emissive ? m.emissive.clone() : null }; }) };
+  }
+
+  function applyMotion(m, v) {
+    var T = studio.T;
+    m.value = v;
+    m.nodes.forEach(function (n) {
+      if (m.type === "hinge") {
+        var q = new T.Quaternion().setFromAxisAngle(n.axis, v * Math.PI / 180);
+        n.obj.quaternion.copy(n.q0).multiply(q);
+      } else if (m.type === "slide") {
+        n.obj.position.copy(n.p0).addScaledVector(n.axis, v);
+      }
+    });
+  }
+  function applyLight(L) {
+    L.mats.forEach(function (x) {
+      if (!x.mat.emissive) return;
+      if (L.on) { if (x.e0) x.mat.emissive.copy(x.e0); x.mat.emissiveIntensity = x.base; }
+      else { x.mat.emissiveIntensity = 0; }
+    });
+  }
+  function resetRig() {
+    var rig = studio.rig; if (!rig) return;
+    rig.motions.forEach(function (m) {
+      m.playing = false;
+      m.nodes.forEach(function (n) { n.obj.quaternion.copy(n.q0); n.obj.position.copy(n.p0); });
+      if (m.type !== "spin") applyMotion(m, typeof m.spec.default === "number" ? Math.min(Math.max(m.spec.default, m.min), m.max) : Math.min(Math.max(0, m.min), m.max));
+    });
+    studio.spinMaster = false;
+    rig.lights.forEach(function (L) { L.on = true; L.mats.forEach(function (x) { if (x.e0 && x.mat.emissive) x.mat.emissive.copy(x.e0); x.mat.emissiveIntensity = x.base; }); });
+    rig.paints.forEach(function (p) { p.mats.forEach(function (x) { x.mat.color.copy(x.c0); }); });
+    buildRigPanel();
+  }
+
+  function sw(on, onToggle) {
+    var b = el("span", "sw" + (on ? " on" : "")); b.setAttribute("role", "switch"); b.setAttribute("aria-checked", on ? "true" : "false"); b.tabIndex = 0;
+    var flip = function () { var now = !b.classList.contains("on"); b.classList.toggle("on", now); b.setAttribute("aria-checked", now ? "true" : "false"); onToggle(now); };
+    b.addEventListener("click", flip);
+    b.addEventListener("keydown", function (e) { if (e.key === " " || e.key === "Enter") { e.preventDefault(); flip(); } });
+    return b;
+  }
+
+  function buildRigPanel() {
+    var panel = $("rigPanel"), rig = studio.rig;
+    var has = rig && (rig.motions.length || rig.lights.length || rig.paints.length);
+    studio.btnCtl.hidden = !has;
+    if (!has) { panel.hidden = true; panel.replaceChildren(); resizeStudio(); return; }
+    panel.hidden = false; studio.btnCtl.classList.add("active");
+    panel.replaceChildren();
+    var head = el("div", "rp-head"); head.appendChild(el("b", null, "Rig controls"));
+    var rb = el("button", "small", "Reset All"); rb.type = "button"; rb.addEventListener("click", resetRig); head.appendChild(rb);
+    panel.appendChild(head);
+
+    if (rig.motions.length) {
+      var sec = el("div", "rp-sec"); var h = el("h4", null, "Motion"); h.appendChild(el("span", "cnt", String(rig.motions.length))); sec.appendChild(h);
+      var spins = rig.motions.filter(function (m) { return m.type === "spin"; });
+      if (spins.length) {
+        var mr = el("div", "rp-row"); mr.appendChild(el("span", "nm", "Spin wheels / rotors"));
+        mr.appendChild(sw(studio.spinMaster, function (on) { studio.spinMaster = on; spins.forEach(function (m) { m.playing = on; }); buildRigPanel(); }));
+        sec.appendChild(mr);
+      }
+      rig.motions.forEach(function (m) {
+        var item = el("div", "rp-item"); item.dataset.node = m.name;
+        var row = el("div", "rp-row"); row.appendChild(el("span", "nm", m.label));
+        if (m.type === "spin") {
+          row.appendChild(sw(m.playing, function (on) { m.playing = on; }));
+        } else {
+          var val = el("span", "val", fmtMotion(m)); row.appendChild(val);
+          item.appendChild(row);
+          var inp = document.createElement("input"); inp.type = "range"; inp.min = m.min; inp.max = m.max;
+          inp.step = m.type === "hinge" ? 1 : Math.max(0.001, (m.max - m.min) / 200);
+          inp.value = m.value; inp.setAttribute("aria-label", m.label);
+          inp.addEventListener("input", function () { applyMotion(m, parseFloat(inp.value)); val.textContent = fmtMotion(m); });
+          item.appendChild(inp);
+          var mini = el("div", "rp-mini");
+          var b0 = el("button", null, m.type === "hinge" ? "Close" : "Min"); b0.type = "button";
+          var b1 = el("button", null, m.type === "hinge" ? "Open" : "Max"); b1.type = "button";
+          var closed = (m.min <= 0 && m.max >= 0) ? 0 : m.min;
+          b0.addEventListener("click", function () { animateMotion(m, closed, inp, val); });
+          var opened = Math.abs(m.max - closed) >= Math.abs(m.min - closed) ? m.max : m.min;
+          b1.addEventListener("click", function () { animateMotion(m, opened, inp, val); });
+          mini.appendChild(b0); mini.appendChild(b1); item.appendChild(mini);
+          sec.appendChild(item);
+          return;
+        }
+        item.appendChild(row); sec.appendChild(item);
+      });
+      panel.appendChild(sec);
+    }
+
+    if (rig.lights.length) {
+      var ls = el("div", "rp-sec"); var lh = el("h4", null, "Lights"); lh.appendChild(el("span", "cnt", String(rig.lights.length))); ls.appendChild(lh);
+      rig.lights.forEach(function (L) {
+        var row = el("div", "rp-row rp-item"); row.dataset.light = L.name;
+        row.appendChild(el("span", "nm", L.label + (L.mode === "blink" ? " (blink)" : "")));
+        row.appendChild(sw(L.on, function (on) { L.on = on; applyLight(L); }));
+        ls.appendChild(row);
+      });
+      panel.appendChild(ls);
+    }
+
+    if (rig.paints.length) {
+      var ps = el("div", "rp-sec"); var ph = el("h4", null, "Paint / Colors"); ph.appendChild(el("span", "cnt", String(rig.paints.length))); ps.appendChild(ph);
+      rig.paints.forEach(function (p) {
+        var item = el("div", "rp-item"); item.dataset.paint = p.name;
+        var row = el("div", "rp-row paint-row"); row.appendChild(el("span", "nm", p.label));
+        var ci = document.createElement("input"); ci.type = "color"; ci.value = "#" + p.mats[0].mat.color.getHexString(); ci.setAttribute("aria-label", p.label);
+        var setC = function (hex) { p.mats.forEach(function (x) { x.mat.color.set(hex); }); ci.value = hex; };
+        ci.addEventListener("input", function () { setC(ci.value); });
+        row.appendChild(ci); item.appendChild(row);
+        var sws = el("div", "swatches");
+        SWATCHES.forEach(function (s) { var b = el("button"); b.type = "button"; b.title = s[0]; b.style.background = s[1]; b.dataset.color = s[1]; b.addEventListener("click", function () { setC(s[1]); }); sws.appendChild(b); });
+        item.appendChild(sws); ps.appendChild(item);
+      });
+      panel.appendChild(ps);
+    }
+    resizeStudio();
+  }
+  function fmtMotion(m) { return (Math.round(m.value * 100) / 100) + (m.type === "hinge" ? "°" : " m"); }
+  function animateMotion(m, target, inp, val) {
+    var from = m.value, t0 = performance.now(), dur = 450;
+    var step = function (now) {
+      var k = Math.min(1, (now - t0) / dur), e = k < 0.5 ? 2 * k * k : 1 - Math.pow(-2 * k + 2, 2) / 2;
+      applyMotion(m, from + (target - from) * e); inp.value = m.value; val.textContent = fmtMotion(m);
+      if (k < 1) requestAnimationFrame(step);
+    };
+    requestAnimationFrame(step);
+  }
+
+  function render3D(j, force) {
+    var host = $("viewerHost"), f = j.files || {}, url = f["model.glb"];
+    if (!url) { disposeStudioModel(); host.querySelectorAll("canvas,.vtb,.studio-hint").forEach(function (c) { c.remove(); }); host.appendChild(el("div", "phbox", "The GLB is not ready yet.")); studio.key = ""; $("rigPanel").hidden = true; return; }
+    if (studio.state === "idle") loadThree();
+    if (studio.state === "failed") {
+      var box = el("div", "phbox");
+      box.appendChild(document.createTextNode("3D preview unavailable (could not load Three.js from the CDN — offline?). "));
+      var a = el("a", null, "Download model.glb"); a.href = url; a.setAttribute("download", "model.glb");
+      box.appendChild(a);
+      host.replaceChildren(box); studio.key = ""; $("rigPanel").hidden = true;
+      return;
+    }
+    if (studio.state !== "ready") { if (!host.querySelector(".phbox")) host.appendChild(el("div", "phbox", "Loading 3D studio…")); return; }
+    var key = j.job_id + "|" + url;
+    ensureStudio();
+    host.querySelectorAll(".phbox").forEach(function (c) { c.remove(); });
+    resizeStudio();
+    if (!force && studio.key === key && studio.model) return;
+    if (studio.key === key && studio.model && studio.jobId === j.job_id) return;
+    studio.key = key; studio.jobId = j.job_id;
+    disposeStudioModel();
+    var loader = new studio.GLTFLoader();
+    loader.load(url, function (gltf) {
+      if (studio.key !== key) return;
+      var model = gltf.scene;
+      model.traverse(function (o) { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
+      studio.model = model; studio.scene.add(model);
+      applyWire();
+      frameModel();
+      var rigUrl = f["rig.json"];
+      var done = function (rigJson) {
+        if (studio.key !== key) return;
+        studio.rig = collectRig(model, rigJson);
+        studio.rig.motions.forEach(function (m) { if (m.type !== "spin") applyMotion(m, m.value); });
+        buildRigPanel();
+        studio.renderer.render(studio.scene, studio.camera);
+      };
+      if (rigUrl) fetch(rigUrl, { cache: "no-store" }).then(function (r) { return r.ok ? r.json() : null; }).then(done).catch(function () { done(null); });
+      else done(null);
+    }, undefined, function () {
+      host.appendChild(el("div", "phbox", "Could not load model.glb."));
+    });
+  }
+
+  // Iterations
+  async function loadIterations(id, j) {
+    var list;
+    try { list = await getJSON("/jobs/" + encodeURIComponent(id) + "/iterations"); } catch (e) { return; }
+    if (!state.route || state.route.id !== id) return;
+    var sig = JSON.stringify(list);
+    if (sig === state.iterSig) return;
+    state.iterSig = sig;
+    state.iterations = Array.isArray(list) ? list : [];
+    var fin = j.metrics && j.metrics.final_iteration;
+    if (state.iterSel == null || !state.iterations.some(function (x) { return x.iteration === state.iterSel; })) {
+      var pick = state.iterations.filter(function (x) { return x.iteration === fin; })[0] || state.iterations[state.iterations.length - 1];
+      state.iterSel = pick ? pick.iteration : null;
+    }
+    renderIterations();
+  }
+  function renderIterations() {
+    var strip = $("iterStrip"); strip.replaceChildren();
+    var its = state.iterations;
+    $("iterEmpty").hidden = its.length > 0;
+    $("iterView").hidden = its.length === 0;
+    its.forEach(function (x, i) {
+      if (i) strip.appendChild(el("span", "arrow", "→"));
+      var ev = x.eval || {}, g = ev.glb || {};
+      var b = el("button", x.iteration === state.iterSel ? "active" : ""); b.type = "button";
+      b.appendChild(el("b", null, "v" + x.iteration));
+      var sub = ev.compiled === false ? "compile failed" : (typeof g.faces === "number" ? fmtNum(g.faces) + " faces" : (x.sheet_url || x.hero_url ? "rendered" : "no render"));
+      if (x.repairs) sub += " · " + x.repairs + " repair" + (x.repairs > 1 ? "s" : "");
+      b.appendChild(el("span", "s", sub));
+      b.addEventListener("click", function () { state.iterSel = x.iteration; renderIterations(); });
+      strip.appendChild(b);
+    });
+    var cur = its.filter(function (x) { return x.iteration === state.iterSel; })[0];
+    if (!cur) return;
+    document.querySelectorAll(".iter-toggle button").forEach(function (b) { b.classList.toggle("active", b.dataset.iv === state.iterKind); });
+    var url = state.iterKind === "hero" ? cur.hero_url : cur.sheet_url;
+    var img = $("iterImg");
+    if (url) { if (img.getAttribute("src") !== url) img.src = url; img.hidden = false; $("iterPh").hidden = true; $("iterOpen").hidden = false; $("iterOpen").href = url; }
+    else { img.hidden = true; $("iterPh").hidden = false; $("iterOpen").hidden = true; }
+    $("iterCap").textContent = "v" + cur.iteration + " · " + (state.iterKind === "hero" ? "hero render" : "4-view sheet");
+    $("iterStatsTitle").textContent = "v" + cur.iteration + " stats";
+    var box = $("iterStats"); box.replaceChildren();
+    var ev = cur.eval;
+    if (!ev) { box.appendChild(el("div", "muted", "No eval data for this iteration.")); $("iterPre").textContent = ""; return; }
+    var g = ev.glb || {};
+    [["Compiled", ev.compiled === false ? "no" : "yes"],
+     ["Faces", typeof g.faces === "number" ? fmtNum(g.faces) : "—"],
+     ["Triangles", typeof g.tris === "number" ? fmtNum(g.tris) : "—"],
+     ["Parts", g.parts != null ? fmtNum(g.parts) : "—"],
+     ["Instances", g.instances != null ? fmtNum(g.instances) : "—"],
+     ["Watertight", typeof g.watertight === "boolean" ? (g.watertight ? "yes" : "no") : "—"],
+     ["GLB size", fmtBytes(g.glb_bytes) || "—"],
+     ["Repairs", ev.repairs != null ? String(ev.repairs) : String(cur.repairs || 0)],
+     ["Strict", typeof ev.strict === "boolean" ? (ev.strict ? "yes" : "no") : "—"],
+     ["Warnings", Array.isArray(ev.warnings) ? String(ev.warnings.length) : "—"]].forEach(function (kv) { box.appendChild(metric(kv[0], kv[1])); });
+    $("iterPre").textContent = JSON.stringify(ev, null, 2);
+  }
+  document.querySelectorAll(".iter-toggle button").forEach(function (b) {
+    b.addEventListener("click", function () { state.iterKind = b.dataset.iv; renderIterations(); });
+  });
+
+  // log
+  async function loadLog(id, j) {
+    try {
+      var r = await fetch("/jobs/" + encodeURIComponent(id) + "/log", { cache: "no-store" });
+      if (!state.route || state.route.id !== id) return;
+      if (!r.ok) { $("logState").textContent = "HTTP " + r.status; return; }
+      var text = await r.text();
+      var pre = $("logPre");
+      var follow = $("logFollow").checked;
+      var atBottom = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 8;
+      if (pre.textContent !== (text || "(empty)")) pre.textContent = text || "(empty)";
+      if (follow || atBottom) pre.scrollTop = pre.scrollHeight;
+      $("logState").textContent = "· updated " + new Date().toLocaleTimeString();
+      $("logLive").hidden = !isActive(j);
+    } catch (e) { $("logState").textContent = "· failed to load"; }
+  }
+  $("dCopy").addEventListener("click", async function () {
+    var inp = $("dLink"), btn = $("dCopy");
+    try { await navigator.clipboard.writeText(inp.value); }
+    catch (e) { inp.select(); try { document.execCommand("copy"); } catch (e2) {} }
+    btn.textContent = "Copied"; setTimeout(function () { btn.textContent = "Copy link"; }, 1200);
+  });
+
+  // ---------------- Page 3: settings ----------------
+  function fillSettingsForm() {
+    var s = loadSettings();
+    fillProviderSelect($("sProvider"), s.provider);
+    $("sModel").value = s.model || DEFAULT_MODELS[s.provider] || "";
+    $("sIters").value = s.iters; $("sMode").value = s.input_mode; $("sEffort").value = s.effort || "";
+    $("sRepairs").value = s.max_repairs; $("sImgSize").value = s.max_image_size;
+    $("sPostprocess").checked = s.postprocess !== false;
+    $("sMsg").textContent = ""; $("sMsg").className = "msg";
+    renderServerInfo();
+  }
+  $("sProvider").addEventListener("change", function () { $("sModel").value = DEFAULT_MODELS[$("sProvider").value] || ""; });
+  function intIn(id, lo, hi, dflt) { var v = parseInt($(id).value, 10); return (v >= lo && v <= hi) ? v : dflt; }
+  $("settingsForm").addEventListener("submit", function (e) {
+    e.preventDefault();
+    var s = {
+      provider: $("sProvider").value || FACTORY.provider,
+      model: $("sModel").value.trim(),
+      iters: intIn("sIters", 1, 10, 3),
+      input_mode: $("sMode").value || "auto",
+      effort: $("sEffort").value || "",
+      max_repairs: intIn("sRepairs", 0, 10, 3),
+      max_image_size: intIn("sImgSize", 64, 8192, 1600),
+      postprocess: $("sPostprocess").checked,
+    };
+    saveSettings(s);
+    fillSettingsForm();
+    $("sMsg").textContent = "Saved."; $("sMsg").className = "msg ok";
+  });
+  $("sReset").addEventListener("click", function () {
+    try { localStorage.removeItem(SETTINGS_KEY); } catch (e) {}
+    fillSettingsForm();
+    $("sMsg").textContent = "Reset to defaults."; $("sMsg").className = "msg ok";
+  });
+  function renderServerInfo() {
+    var box = $("serverInfo"), h = state.health;
+    box.replaceChildren();
+    if (!h) { box.appendChild(el("span", "muted", "Server info unavailable.")); return; }
+    var cfg = h.providers_configured || {};
+    var rows = [
+      ["Service version", h.version || "—"],
+      ["Status", h.status || "—"],
+      ["sculta binary", h.sculta_bin || "not found"],
+      ["sculta version", h.sculta_version || (h.sculta_error ? "unavailable" : "—")],
+      ["Workers", h.workers != null ? String(h.workers) : "—"],
+      ["Jobs directory", h.jobs_dir || "—"],
+      ["Dashboard", h.dashboard ? "enabled" : "disabled"],
+    ];
+    (h.providers || PROVIDERS).forEach(function (p) { rows.push(["Provider: " + p, cfg[p] ? "key configured" : "no API key"]); });
+    rows.forEach(function (kv) { box.appendChild(el("span", "k", kv[0])); box.appendChild(el("span", "v" + (kv[0] === "Jobs directory" || kv[0] === "sculta binary" ? " mono" : ""), kv[1])); });
+  }
+
+  // ---------------- boot ----------------
+  setLive("reconnecting");
+  connectLive();
+  render();
+})();
+</script>
+</body>
+</html>
