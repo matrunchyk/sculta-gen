@@ -29,8 +29,9 @@ def _upload_paused(client: TestClient, name: str, data: bytes, mime: str) -> str
     return body["job_id"]
 
 
-def test_paused_job_exposes_uploaded_input_preview(tmp_path: Path):
+def test_paused_job_exposes_uploaded_input_preview(tmp_path: Path, monkeypatch):
     jobs_root = tmp_path / "jobs"
+    monkeypatch.setenv("OPENAI_API_KEY", "x")
     png = _img_bytes("PNG")
     jpg = _img_bytes("JPEG", (10, 200, 10))
     with TestClient(create_app(str(jobs_root), workers=1)) as c:
@@ -56,8 +57,9 @@ def test_paused_job_exposes_uploaded_input_preview(tmp_path: Path):
             assert r.content == data
 
 
-def test_queued_job_exposes_uploaded_input_preview(tmp_path: Path):
+def test_queued_job_exposes_uploaded_input_preview(tmp_path: Path, monkeypatch):
     jobs_root = tmp_path / "jobs"
+    monkeypatch.setenv("OPENAI_API_KEY", "x")
     png = _img_bytes("PNG")
     with TestClient(create_app(str(jobs_root), workers=1)) as c:
         # Keep the queue paused so the job stays queued and never starts.
@@ -72,8 +74,9 @@ def test_queued_job_exposes_uploaded_input_preview(tmp_path: Path):
         assert got.status_code == 200 and got.content == png
 
 
-def test_input_endpoint_prefers_normalized_image(tmp_path: Path):
+def test_input_endpoint_prefers_normalized_image(tmp_path: Path, monkeypatch):
     jobs_root = tmp_path / "jobs"
+    monkeypatch.setenv("OPENAI_API_KEY", "x")
     original = _img_bytes("PNG", (1, 2, 3))
     normalized = _img_bytes("PNG", (250, 250, 250))
     with TestClient(create_app(str(jobs_root), workers=1)) as c:
@@ -93,6 +96,7 @@ def test_input_endpoint_prefers_normalized_image(tmp_path: Path):
 def test_input_endpoint_requires_auth_token_when_configured(tmp_path: Path, monkeypatch):
     monkeypatch.setenv("SCULTA_GEN_AUTH_TOKEN", "secret-token-abcdef")
     jobs_root = tmp_path / "jobs"
+    monkeypatch.setenv("OPENAI_API_KEY", "x")
     png = _img_bytes("PNG")
     with TestClient(create_app(str(jobs_root), workers=1)) as c:
         r = c.post("/jobs", files={"image": ("a.png", png, "image/png")},
@@ -108,8 +112,9 @@ def test_input_endpoint_requires_auth_token_when_configured(tmp_path: Path, monk
         assert ok2.status_code == 200 and ok2.content == png
 
 
-def test_input_endpoint_404_when_no_input_image(tmp_path: Path):
+def test_input_endpoint_404_when_no_input_image(tmp_path: Path, monkeypatch):
     jobs_root = tmp_path / "jobs"
+    monkeypatch.setenv("OPENAI_API_KEY", "x")
     png = _img_bytes("PNG")
     with TestClient(create_app(str(jobs_root), workers=1)) as c:
         job_id = _upload_paused(c, "a.png", png, "image/png")
