@@ -29,5 +29,5 @@ Latest release: v0.11.1
 - Providers: `openai`, `anthropic`, `gemini`, `openai-compat`, `cli`, `worker`.
 - CLI backends: `codex`, `claude` (`claude-code`), `agent` (`cursor-agent`, `grok`).
 - Env prefix: `SCULTA_GEN_*` only (no legacy `SCULTA_*` aliases; `SCULTA_BIN`, `SCULTA_REPO`, `SCULTA_REF` belong to upstream `sculta`).
-- Auth: `SCULTA_GEN_AUTH_TOKEN` protects `/jobs*`, `/queue*`, `/workers*`, `WS /ws`, `WS /ws/worker` via `Authorization: Bearer`, `X-API-Key`, or `?token=`. `GET /health` and `GET /dashboard*` HTML remain public without exposing secrets.
+- Auth: `SCULTA_GEN_AUTH_TOKEN` protects `/jobs*`, `/queue*`, `/workers*`, `WS /ws`, `WS /ws/worker` via `Authorization: Bearer`, `X-API-Key`, or `?token=`. `GET /health` and `GET /dashboard*` HTML remain public without exposing secrets; with auth enabled, unauthenticated `GET /health` returns only `{"status": "ok"}`, `/docs`/`/redoc`/`/openapi.json` are disabled (unless `SCULTA_GEN_ENABLE_DOCS=1`), and `GET /` is a plain-text 404.
 - Outputs: `model.glb`, `model_raw.glb`, `rig.json`, `build.py`, `model.sculta`, `preview_sheet.png`, `metrics.json`, `lint.json`, plus cached exports `stl`, `step`, `3mf`, `usdz`, `obj`, and `blueprint.svg`.

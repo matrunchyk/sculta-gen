@@ -14,7 +14,7 @@ description: Machine-readable documentation, AGENTS.md, SKILL.md, and safety rul
 
 ## Key Rules for Agents Driving `sculta-gen`
 
-1. Check `GET /health` first to see `auth_required`, `providers_configured`, `workers_healthy`, and `queue_paused`.
+1. Check `GET /health` first to see `auth_required`, `providers_configured`, `workers_healthy`, and `queue_paused`. With auth enabled, send your token: without a valid viewer/submit/admin token `/health` returns only `{"status": "ok"}`.
 2. Use **only** canonical `SCULTA_GEN_*` environment variables (plus `SCULTA_BIN`, `SCULTA_REPO`, `SCULTA_REF` for upstream `sculta`, and standard provider API keys).
 3. When uploading a batch before workers connect, pass `paused=true` to `POST /jobs`, then call `POST /jobs/resume-all` once workers are online.
 4. Never log, print, commit, or write `SCULTA_GEN_AUTH_TOKEN`, `SCULTA_GEN_BRIDGE_TOKEN`, or API keys into job directories.

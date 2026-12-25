@@ -15,7 +15,9 @@ Public routes (`GET /health`, `GET /dashboard*`) never expose secrets.
 
 | Endpoint | Auth | Description |
 | --- | --- | --- |
-| `GET /health` | Public | Versions, configured providers, `auth_required`, `workers_online`, `workers_healthy`, `worker_backends`, queue pause state and counts |
+| `GET /health` | Public | Versions, configured providers, `auth_required`, `workers_online`, `workers_healthy`, `worker_backends`, queue pause state and counts. When `SCULTA_GEN_AUTH_TOKEN` is set, callers without a valid viewer/submit/admin token get only `{"status": "ok"}` |
+| `GET /` | Public | Plain-text `404 Not Found` |
+| `GET /docs`, `/redoc`, `/openapi.json` | Public | Swagger / ReDoc / OpenAPI schema; disabled (`404`) when `SCULTA_GEN_AUTH_TOKEN` is set unless `SCULTA_GEN_ENABLE_DOCS=1` |
 | `GET /workers` | Protected | Connected reverse-bridge workers, backends, active/completed/failed/rate-limit counters, cooldown timers |
 | `GET /queue` | Protected | Global queue pause state, reason, pending count, status counts |
 | `POST /queue/pause` | Protected | Pause dispatching queued jobs (optional JSON `{"reason": "..."}` or `?reason=...`) |

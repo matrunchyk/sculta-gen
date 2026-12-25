@@ -16,7 +16,7 @@ docker run -d --name sculta-gen -p 8000:8000 \
   -e SCULTA_GEN_BLENDER_CONCURRENCY=1 \
   matrunchyk/sculta-gen:latest --serve --dashboard
 ```
-- Health: `GET http://localhost:8000/health` (public; reports `version`, `auth_required`, `workers_online`, `workers_healthy`, `worker_backends`, `providers_configured`, `blender_available`, `queue_paused`, `queue_counts`).
+- Health: `GET http://localhost:8000/health` (public; with `SCULTA_GEN_AUTH_TOKEN` set, unauthenticated requests get only `{"status": "ok"}`, send a token for the full payload; reports `version`, `auth_required`, `workers_online`, `workers_healthy`, `worker_backends`, `providers_configured`, `blender_available`, `queue_paused`, `queue_counts`).
 - Dashboard: `http://localhost:8000/dashboard`.
 
 ## Optional Server Auth (`SCULTA_GEN_AUTH_TOKEN`)

@@ -141,11 +141,12 @@ def test_server_auth_token_enforced_http_and_ws(tmp_path: Path):
     secret = "super-secret-token-xyz-9876"
     app = create_app(str(tmp_path / "jobs"), workers=1, dashboard=True, auth_token=secret)
     with TestClient(app) as client:
-        # /health and /dashboard stay public without leaking the secret
+        # /health stays public but only reports liveness without a valid token; /dashboard stays public
         h = client.get("/health")
         assert h.status_code == 200
-        assert h.json()["auth_required"] is True
+        assert h.json() == {"status": "ok"}
         assert secret not in h.text
+        assert client.get("/health", headers={"Authorization": f"Bearer {secret}"}).json()["auth_required"] is True
         assert client.get("/dashboard").status_code == 200
 
         # Protected routes reject missing / invalid tokens
@@ -181,7 +182,8 @@ def test_server_auth_token_from_env(tmp_path: Path, monkeypatch):
     monkeypatch.setenv("SCULTA_GEN_AUTH_TOKEN", "env-token-123456")
     app = create_app(str(tmp_path / "jobs"), workers=1)
     with TestClient(app) as client:
-        assert client.get("/health").json()["auth_required"] is True
+        assert client.get("/health").json() == {"status": "ok"}
+        assert client.get("/health", headers={"Authorization": "Bearer env-token-123456"}).json()["auth_required"] is True
         assert client.get("/workers").status_code == 401
         assert client.get("/workers", headers={"Authorization": "Bearer env-token-123456"}).status_code == 200
 

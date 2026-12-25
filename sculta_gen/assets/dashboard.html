@@ -813,7 +813,8 @@
     try {
       var h = await getJSON("/health");
       state.health = h;
-      state.authRequired = !!h.auth_required;
+      // With auth enabled, unauthenticated /health returns only {status: "ok"} (no auth_required field).
+      state.authRequired = ("auth_required" in h) ? !!h.auth_required : true;
       if (state.authRequired && !getAuthToken()) { showAuthOverlay(''); }
       sb.replaceChildren(badge("online", "on"), badge(h.sculta_version ? h.sculta_version : "sculta not found", h.sculta_version ? "" : "bad"));
       if (h.auth_required) sb.appendChild(badge("auth", "on"));

@@ -143,7 +143,7 @@ def test_jobs_dir_scan_ignores_tokens_file(tmp_path: Path, monkeypatch):
         _mk(client, "w", ["worker"])
         assert (jobs / "tokens.json").is_file()
         assert client.get("/jobs", headers=_bearer(ROOT)).json() == []
-        assert client.get("/health").json()["queue_counts"]["paused"] == 0
+        assert client.get("/health", headers=_bearer(ROOT)).json()["queue_counts"]["paused"] == 0
         assert client.post("/jobs/pause-all", headers=_bearer(ROOT)).status_code == 200
         assert client.post("/jobs/resume-all", headers=_bearer(ROOT)).status_code == 200
 
@@ -193,7 +193,8 @@ def test_unauthenticated_and_invalid_are_401(secured):
         assert client.get(path).status_code == 401, path
         assert client.get(path, headers=_bearer("sg_not-a-real-token")).status_code == 401, path
     h = client.get("/health")
-    assert h.status_code == 200 and h.json()["auth_required"] is True
+    assert h.status_code == 200 and h.json() == {"status": "ok"}
+    assert client.get("/health", headers=_bearer(ROOT)).json()["auth_required"] is True
     assert ROOT not in h.text
 
 

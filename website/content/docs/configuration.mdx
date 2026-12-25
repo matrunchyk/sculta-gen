@@ -9,6 +9,7 @@ All `sculta-gen` settings use the canonical **`SCULTA_GEN_*`** prefix. Upstream 
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
+| `SCULTA_GEN_ENABLE_DOCS` | unset | Set to `1`/`true`/`yes` to keep `/docs`, `/redoc` and `/openapi.json` enabled when `SCULTA_GEN_AUTH_TOKEN` is set (they are disabled by default in that case) |
 | `SCULTA_GEN_AUTH_TOKEN` | unset (open) | Require Bearer / `X-API-Key` / `?token=` auth on `/jobs*`, `/queue*`, `/workers*`, `WS /ws`, and `WS /ws/worker`. Also read as default `--token` for `sculta-gen connect` |
 | `SCULTA_GEN_TOKENS_FILE` | `<SCULTA_GEN_JOBS_DIR>/tokens.json` | File storing SHA-256 hashes of scoped tokens (`worker`, `viewer`, `submit`, `admin`) created via the dashboard or `/tokens` |
 | `SCULTA_GEN_SERVER_URL` | — | Default `--server` URL for `sculta-gen connect` |

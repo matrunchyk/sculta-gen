@@ -226,11 +226,11 @@ Practical, copy-pasteable setups ranging from a single quick render to a multi-f
     Every mutation, listing, download, and WebSocket endpoint is protected using constant-time `hmac.compare_digest` checks:
 
     - **Protected:** `/jobs*`, `/queue*`, `/workers*`, `WS /ws`, `WS /ws/worker` (accepts `Authorization: Bearer <token>`, `X-API-Key: <token>`, or `?token=<token>`).
-    - **Public (zero secrets exposed):** `GET /health` (reports `auth_required: true`) and `GET /dashboard*` HTML pages.
+    - **Public (zero secrets exposed):** `GET /health` and `GET /dashboard*` HTML pages. With auth enabled, `GET /health` without a valid viewer/submit/admin token returns only `{"status": "ok"}`; the full payload (versions, providers, workers, queue counts) requires such a token. `/docs`, `/redoc` and `/openapi.json` are disabled (set `SCULTA_GEN_ENABLE_DOCS=1` to keep them), and `GET /` returns a plain-text `404`.
   </Accordion>
 
   <Accordion title="How do I log into /dashboard when auth is enabled?">
-    Open `/dashboard` normally — the UI detects `auth_required: true` and shows a token modal. The token is stored **only in your browser's `localStorage`** and attached automatically to REST calls, downloads, 3D GLB/image loads, and `WS /ws`. You can clear it anytime under **Settings**.
+    Open `/dashboard` normally — the UI detects that auth is required (from `/health`, or from a `401` on `/auth/me` when `/health` returns only liveness) and shows a token modal. The token is stored **only in your browser's `localStorage`** and attached automatically to REST calls, downloads, 3D GLB/image loads, and `WS /ws`. You can clear it anytime under **Settings**.
   </Accordion>
 
   <Accordion title="How do I give a friend access without sharing my admin token?">

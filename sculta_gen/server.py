@@ -741,7 +741,13 @@ def create_app(
             finally:
                 _publish_queue()
 
-    app = FastAPI(title="sculta-gen", version=__version__)
+    # When auth is enabled, do not advertise the API surface via Swagger/ReDoc/OpenAPI
+    # unless explicitly re-enabled with SCULTA_GEN_ENABLE_DOCS=1.
+    enable_docs = env_get("SCULTA_GEN_ENABLE_DOCS").lower() in ("1", "true", "yes")
+    if expected_auth and not enable_docs:
+        app = FastAPI(title="sculta-gen", version=__version__, docs_url=None, redoc_url=None, openapi_url=None)
+    else:
+        app = FastAPI(title="sculta-gen", version=__version__)
     app.state.worker_registry = worker_registry
     app.state.auth_required = bool(expected_auth)
     app.state.token_store = token_store
@@ -811,8 +817,18 @@ def create_app(
             t.join(timeout=1.0)
         worker_threads.clear()
 
+    @app.get("/", include_in_schema=False)
+    def root():
+        # Plain 404: no JSON body and no hint about /dashboard.
+        return PlainTextResponse("Not Found", status_code=404)
+
     @app.get("/health")
-    def health():
+    def health(request: Request):
+        if expected_auth:
+            principal, _revoked = _resolve_principal(request.headers, request.query_params)
+            # Unauthenticated callers (and worker-only tokens) only learn that the server is up.
+            if principal is None or not principal.can("viewer"):
+                return {"status": "ok"}
         try:
             b = resolve_sculta(None)
             info = {"sculta_bin": b, "sculta_version": sculta_version(b)}
