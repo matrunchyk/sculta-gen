@@ -44,7 +44,7 @@ RUN set -eux; \
         apt-get autoremove -y; \
         ;; \
       arm64) \
-        apt-get install -y --no-install-recommends fonts-dejavu-core ca-certificates blender; \
+        apt-get install -y --no-install-recommends fonts-dejavu-core ca-certificates blender python3-numpy; \
         ;; \
       *) \
         echo "Unsupported TARGETARCH: $arch" >&2; \
