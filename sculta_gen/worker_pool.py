@@ -122,6 +122,9 @@ class WorkerSession:
     closed: bool = False
     version: str | None = None
     in_flight: dict[str, _PendingRequest] = field(default_factory=dict)
+    token_id: str | None = None
+    token_name: str | None = None
+    websocket: Any = None
 
     def matches(self, wanted_backend: str | None) -> bool:
         if wanted_backend is None:
@@ -169,6 +172,8 @@ class WorkerSession:
             "connected_at": self.connected_at,
             "last_seen": self.last_seen,
             "version": self.version,
+            "token_id": self.token_id,
+            "token_name": self.token_name,
         }
 
 
@@ -245,6 +250,9 @@ class WorkerRegistry:
         default_model: str | None = None,
         concurrency: int = 1,
         version: str | None = None,
+        token_id: str | None = None,
+        token_name: str | None = None,
+        websocket: Any = None,
     ) -> WorkerSession:
         norm_backends, def_backend = normalize_worker_backends(backends, default_backend)
         wid = (str(worker_id or "").strip() or uuid.uuid4().hex[:12])[:64]
@@ -266,6 +274,9 @@ class WorkerRegistry:
             connected_at=now,
             last_seen=now,
             version=ver,
+            token_id=token_id,
+            token_name=token_name,
+            websocket=websocket,
         )
         old_in_flight: list[_PendingRequest] = []
         with self._cond:
@@ -306,6 +317,38 @@ class WorkerRegistry:
             pending.done.set()
         if removed:
             self._notify_change()
+
+    def disconnect_by_token_id(self, token_id: str, *, code: int = 4003, reason: str = "token revoked") -> int:
+        """Close every live worker WebSocket authenticated with *token_id*. Returns the count."""
+        if not token_id:
+            return 0
+        with self._cond:
+            targets = [w for w in self._workers.values() if not w.closed and w.token_id == token_id]
+
+        async def _close(ws: Any) -> None:
+            try:
+                await ws.close(code=code, reason=reason)
+            except Exception:  # noqa: BLE001
+                pass
+
+        count = 0
+        for w in targets:
+            ws = w.websocket
+            if ws is None:
+                continue
+
+            def _schedule(ws: Any = ws, loop: Any = w.loop) -> None:
+                try:
+                    loop.create_task(_close(ws))
+                except RuntimeError:
+                    pass
+
+            try:
+                w.loop.call_soon_threadsafe(_schedule)
+                count += 1
+            except RuntimeError:
+                pass
+        return count
 
     def heartbeat(self, worker_id: str) -> None:
         changed = False

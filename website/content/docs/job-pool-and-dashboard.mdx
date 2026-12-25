@@ -71,3 +71,5 @@ With `SCULTA_GEN_AUTO_PAUSE_ON_RATE_LIMIT=true` (the **default**):
 ### Token prompt when auth is enabled
 
 When `SCULTA_GEN_AUTH_TOKEN` is set on the server, `/dashboard` HTML stays reachable and displays a clean token modal. The token is stored only in that browser's `localStorage` and attached automatically to REST requests, downloads, GLB/image fetches, and `WS /ws`.
+
+The dashboard checks `GET /auth/me` to learn the token's scopes. A **worker-only** token gets the message "This is a worker-only token and cannot open the dashboard." A **viewer** token sees jobs read-only (submit, pause, resume, and queue buttons are hidden). **Admin** tokens (and the root `SCULTA_GEN_AUTH_TOKEN`) also see the **Tokens** panel for creating and revoking scoped tokens, including a copy-paste friend invite for worker tokens.

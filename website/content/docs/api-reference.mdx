@@ -34,7 +34,13 @@ Public routes (`GET /health`, `GET /dashboard*`) never expose secrets.
 | `GET /jobs/{id}/log` | Protected | Plain-text `job.log` tail (last 256 KiB) |
 | `GET /jobs/{id}/iterations` | Protected | Per-iteration sheets, heroes, eval stats, repair counts |
 | `GET /jobs/{id}/iterations/{filename}` | Protected | `vN_sheet.png`, `vN_hero.png`, `vN_eval.json` |
+| `GET /auth/me` | Any valid token | `{authenticated, auth_required, id, name, scopes, is_root}` for the caller |
+| `GET /tokens` | `admin` | List scoped tokens (id, name, prefix, scopes, timestamps, status) — never hashes or raw tokens |
+| `POST /tokens` | `admin` | Create a token: `{"name": "friend-alex", "scopes": ["worker"], "ttl_hours": null}` → `201` `{token, record}`; the raw token is returned once |
+| `DELETE /tokens/{id}` | `admin` | Revoke a token and close its live worker connections (`4003`) → `{revoked, disconnected_workers, record}` |
 | `GET /dashboard`, `/dashboard/jobs/{id}`, `/dashboard/settings` | Public HTML | Three.js web UI (prompts for token when `auth_required` is `true`) |
+
+When `SCULTA_GEN_AUTH_TOKEN` is set, read endpoints (`GET /jobs*`, `GET /queue`, `GET /workers`) require the `viewer` scope, and mutations (`POST /jobs*`, `POST /queue/*`) require `submit`. `submit` implies `viewer`; `admin` implies all scopes. Responses are `401` for a missing, invalid, expired, or revoked token and `403` for a valid token that lacks the scope. When `SCULTA_GEN_AUTH_TOKEN` is unset the server stays open, but a request that does send a scoped token is still checked against it.
 
 ## `POST /jobs` Multipart Fields
 
@@ -72,7 +78,7 @@ Events emitted:
 
 ### `WS /ws/worker` (Outbound Pull-Worker Protocol)
 
-Used by `sculta-gen connect`. Auth token is sent via `Authorization: Bearer <token>` (closes with `1008` or rejects HTTP handshake with `401`/`403` on mismatch).
+Used by `sculta-gen connect`. Requires the `worker` scope (root admin token, or a scoped token with `worker` or `admin`). Auth token is sent via `Authorization: Bearer <token>` (closes with `1008` or rejects HTTP handshake with `401`/`403` on mismatch). A revoked or expired token is closed with `4003` (`token revoked`); revoking a token also closes its live worker connections with `4003`.
 
 Message types: `register`, `llm_request`, `llm_chunk`, `llm_result`, `llm_error`, `llm_cancel`, `ping` / `pong`.
 

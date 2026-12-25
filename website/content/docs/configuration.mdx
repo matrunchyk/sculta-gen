@@ -10,6 +10,7 @@ All `sculta-gen` settings use the canonical **`SCULTA_GEN_*`** prefix. Upstream 
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `SCULTA_GEN_AUTH_TOKEN` | unset (open) | Require Bearer / `X-API-Key` / `?token=` auth on `/jobs*`, `/queue*`, `/workers*`, `WS /ws`, and `WS /ws/worker`. Also read as default `--token` for `sculta-gen connect` |
+| `SCULTA_GEN_TOKENS_FILE` | `<SCULTA_GEN_JOBS_DIR>/tokens.json` | File storing SHA-256 hashes of scoped tokens (`worker`, `viewer`, `submit`, `admin`) created via the dashboard or `/tokens` |
 | `SCULTA_GEN_SERVER_URL` | — | Default `--server` URL for `sculta-gen connect` |
 | `SCULTA_GEN_DASHBOARD` | off | `1`, `true`, `yes`, or `on` enables `/dashboard` (`--dashboard` CLI flag wins) |
 | `SCULTA_GEN_JOBS_DIR` | `/data/jobs` | Persistent job storage directory (`--jobs-dir` overrides) |
@@ -51,4 +52,5 @@ All `sculta-gen` settings use the canonical **`SCULTA_GEN_*`** prefix. Upstream 
 - No tokens or API keys are ever persisted in `request.json`, `job.json`, or `queue_state.json`.
 - `build.py` and `blender_post.py` run with stripped environments so generated code cannot read host credentials.
 - Token comparisons always use constant-time `hmac.compare_digest`.
+- Scoped tokens are stored only as SHA-256 hashes in `tokens.json` (mode `0600`); raw tokens are returned once at creation and never logged. `?token=` values are redacted from uvicorn access logs.
 </Callout>

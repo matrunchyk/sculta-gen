@@ -233,6 +233,10 @@ Practical, copy-pasteable setups ranging from a single quick render to a multi-f
     Open `/dashboard` normally — the UI detects `auth_required: true` and shows a token modal. The token is stored **only in your browser's `localStorage`** and attached automatically to REST calls, downloads, 3D GLB/image loads, and `WS /ws`. You can clear it anytime under **Settings**.
   </Accordion>
 
+  <Accordion title="How do I give a friend access without sharing my admin token?">
+    Create a scoped token. `SCULTA_GEN_AUTH_TOKEN` is the root admin token; tokens created from the dashboard **Tokens** panel or `POST /tokens` carry scopes: `worker` (connect `sculta-gen connect` only), `viewer` (read-only dashboard), `submit` (viewer plus job and queue control), and `admin` (everything, including token management). Give friends a **worker-only** token: the dashboard shows them a clear "worker-only token" message instead of your jobs. Revoking a token immediately disconnects workers that use it, and only SHA-256 hashes are stored on disk.
+  </Accordion>
+
   <Accordion title="Are API keys or tokens ever saved in job folders or exposed to generated build.py scripts?">
     No. `request.json`, `job.json`, and `queue_state.json` never store API keys, `SCULTA_GEN_AUTH_TOKEN`, `SCULTA_GEN_BRIDGE_TOKEN`, or URL userinfo. Both `build.py` (`python -I`) and `blender_post.py` run with stripped environments containing zero host secrets.
   </Accordion>

@@ -132,6 +132,17 @@ def _ws_header_kwarg(connect_fn: Any, headers: dict[str, str]) -> dict[str, Any]
     return {"additional_headers": headers}
 
 
+def _ws_close_code(exc_or_ws: Any) -> int | None:
+    rcvd = getattr(exc_or_ws, "rcvd", None)
+    if rcvd is not None and getattr(rcvd, "code", None) is not None:
+        return getattr(rcvd, "code", None)
+    code = getattr(exc_or_ws, "code", None)
+    if isinstance(code, int):
+        return code
+    code = getattr(exc_or_ws, "close_code", None)
+    return code if isinstance(code, int) else None
+
+
 def _is_auth_failure(exc: BaseException) -> bool:
     rcvd = getattr(exc, "rcvd", None)
     if rcvd is not None:
@@ -202,6 +213,7 @@ async def run_worker_client(
             _log("[worker] stopped")
             return 0
         attempts += 1
+        closed_code = None
         try:
             connect_kwargs: dict[str, Any] = {
                 "ping_interval": heartbeat_s if heartbeat_s > 0 else None,
@@ -213,6 +225,7 @@ async def run_worker_client(
 
             async with websockets.connect(ws_url, **connect_kwargs) as ws:
                 delay = 1.0
+                closed_code = None
                 reg = {
                     "type": "register",
                     "worker_id": wid,
@@ -392,6 +405,7 @@ async def run_worker_client(
                         elif mtype == "ping":
                             _enqueue({"type": "pong", "ts": time.time()})
                 finally:
+                    closed_code = _ws_close_code(ws)
                     for ev in cancels.values():
                         ev.set()
                     send_q.put_nowait(None)
@@ -405,10 +419,19 @@ async def run_worker_client(
                         waiters.append(stop_task)
                     await asyncio.gather(*waiters, return_exceptions=True)
 
+            if closed_code == 4003:
+                _log("[worker] token revoked or unauthorized — stopping")
+                return 2
+            if stop_event and stop_event.is_set():
+                _log("[worker] stopped")
+                return 0
         except asyncio.CancelledError:
             _log("[worker] cancelled")
             return 0
         except Exception as exc:  # noqa: BLE001
+            if _ws_close_code(exc) == 4003:
+                _log("[worker] token revoked or unauthorized — stopping")
+                return 2
             if _is_auth_failure(exc):
                 _log("[worker] authentication failed — check --token matches server SCULTA_GEN_AUTH_TOKEN")
                 return 2

@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import hmac
 import json
+import logging
 import mimetypes
 import os
 import re
@@ -33,6 +34,7 @@ from .providers import (
     normalize_provider,
 )
 from .sculta_runner import EXPORT_FORMATS, ScultaNotFound, draw_blueprint, export_model, resolve_sculta, sculta_version
+from .tokens import OPEN_PRINCIPAL, ROOT_PRINCIPAL, TokenPrincipal, TokenStore, default_tokens_path
 from .worker_pool import WORKER_PROTOCOL_VERSION, WorkerRegistry
 
 ALLOWED_FILES = {
@@ -443,6 +445,43 @@ def _is_protected_http_path(path: str) -> bool:
     return False
 
 
+def _required_http_scope(method: str, path: str) -> str | None:
+    """Scope required for an HTTP path, "any" for any authenticated principal, None if public."""
+    if path == "/auth/me":
+        return "any"
+    if path == "/tokens" or path.startswith("/tokens/"):
+        return "admin"
+    read = method.upper() in ("GET", "HEAD", "OPTIONS")
+    for prefix in ("/jobs", "/queue", "/workers"):
+        if path == prefix or path.startswith(prefix + "/"):
+            return "viewer" if read else "submit"
+    return None
+
+
+_TOKEN_QS_RE = re.compile(r"(?i)([?&](?:token|access_token|api_key)=)[^&\s]+")
+
+
+class _RedactTokenQueryFilter(logging.Filter):
+    """Redact ``?token=`` query values from uvicorn access-log records."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        args = record.args
+        if isinstance(args, tuple):
+            record.args = tuple(
+                _TOKEN_QS_RE.sub(lambda m: m.group(1) + "[REDACTED]", a) if isinstance(a, str) else a
+                for a in args
+            )
+        elif isinstance(record.msg, str):
+            record.msg = _TOKEN_QS_RE.sub(lambda m: m.group(1) + "[REDACTED]", record.msg)
+        return True
+
+
+def install_access_log_redaction() -> None:
+    lg = logging.getLogger("uvicorn.access")
+    if not any(isinstance(f, _RedactTokenQueryFilter) for f in lg.filters):
+        lg.addFilter(_RedactTokenQueryFilter())
+
+
 def scrub_secrets(text: str) -> str:
     """Remove API keys / tokens / auth header values from a log line (defense in depth)."""
     s_ = str(text)
@@ -580,6 +619,26 @@ def create_app(
     expected_auth = (env_get("SCULTA_GEN_AUTH_TOKEN") if auth_token is None else str(auth_token)).strip()
     if expected_auth:
         register_runtime_secret(expected_auth)
+    token_store = TokenStore(default_tokens_path(root_dir))
+    install_access_log_redaction()
+
+    def _resolve_principal(headers, query_params) -> tuple[TokenPrincipal | None, bool]:
+        """Return (principal, revoked).
+
+        principal is None when the request is unauthenticated/invalid. ``revoked`` is True
+        when the supplied token exists but is revoked or expired.
+        """
+        supplied = _extract_auth_token(headers, query_params)
+        if expected_auth and supplied and _token_matches(supplied, expected_auth):
+            return ROOT_PRINCIPAL, False
+        if supplied:
+            principal = token_store.verify(supplied)
+            if principal is not None:
+                return principal, False
+            return None, token_store.status_of(supplied) in ("revoked", "expired")
+        if not expected_auth:
+            return OPEN_PRINCIPAL, False
+        return None, False
 
     def _publish_workers() -> None:
         HUB.publish({
@@ -685,17 +744,25 @@ def create_app(
     app = FastAPI(title="sculta-gen", version=__version__)
     app.state.worker_registry = worker_registry
     app.state.auth_required = bool(expected_auth)
+    app.state.token_store = token_store
 
     @app.middleware("http")
     async def _auth_middleware(request: Request, call_next):
-        if expected_auth and _is_protected_http_path(request.url.path):
-            supplied = _extract_auth_token(request.headers, request.query_params)
-            if not _token_matches(supplied, expected_auth):
+        required = _required_http_scope(request.method, request.url.path)
+        if required is not None:
+            principal, _revoked = _resolve_principal(request.headers, request.query_params)
+            if principal is None:
                 return JSONResponse(
                     status_code=401,
                     content={"detail": "invalid or missing auth token"},
                     headers={"WWW-Authenticate": "Bearer"},
                 )
+            if required != "any" and not principal.can(required):
+                return JSONResponse(
+                    status_code=403,
+                    content={"detail": f"token lacks required scope: {required}"},
+                )
+            request.state.principal = principal
         return await call_next(request)
 
     @app.on_event("startup")
@@ -786,6 +853,43 @@ def create_app(
             out["cli_available"] = True
             out["cli_backends"] = cli_avail
         return out
+
+    # ---------------- Auth & scoped tokens ----------------
+    @app.get("/auth/me")
+    def auth_me(request: Request):
+        principal: TokenPrincipal = getattr(request.state, "principal", None) or OPEN_PRINCIPAL
+        return {
+            "authenticated": True,
+            "auth_required": bool(expected_auth),
+            **principal.public(),
+        }
+
+    @app.get("/tokens")
+    def list_tokens():
+        return {"tokens": token_store.list_tokens()}
+
+    @app.post("/tokens", status_code=201)
+    def create_token(payload: dict | None = Body(default=None)):
+        body = payload or {}
+        name = body.get("name")
+        scopes = body.get("scopes")
+        ttl = body.get("ttl_hours")
+        if not isinstance(scopes, (list, tuple, str)):
+            raise HTTPException(status_code=422, detail="scopes must be a list")
+        try:
+            record, raw = token_store.create(str(name or ""), scopes, ttl_hours=ttl)
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from None
+        # The raw token is returned exactly once here and never stored or logged.
+        return {"token": raw, "record": record}
+
+    @app.delete("/tokens/{token_id}")
+    def revoke_token(token_id: str):
+        record = token_store.revoke(token_id)
+        if record is None:
+            raise HTTPException(status_code=404, detail="token not found")
+        disconnected = worker_registry.disconnect_by_token_id(token_id)
+        return {"revoked": True, "disconnected_workers": disconnected, "record": record}
 
     # ---------------- Remote workers ----------------
     @app.get("/workers")
@@ -1033,11 +1137,10 @@ def create_app(
 
     @app.websocket("/ws")
     async def ws_events(websocket: WebSocket, job_id: str | None = None):
-        if expected_auth:
-            supplied = _extract_auth_token(websocket.headers, websocket.query_params)
-            if not _token_matches(supplied, expected_auth):
-                await websocket.close(code=1008, reason="unauthorized")
-                return
+        principal, _revoked = _resolve_principal(websocket.headers, websocket.query_params)
+        if principal is None or not principal.can("viewer"):
+            await websocket.close(code=1008, reason="unauthorized")
+            return
         await websocket.accept()
         loop = asyncio.get_running_loop()
         q = HUB.subscribe(loop, job_id or None)
@@ -1068,11 +1171,15 @@ def create_app(
 
     @app.websocket("/ws/worker")
     async def ws_worker(websocket: WebSocket):
-        if expected_auth:
-            supplied = _extract_auth_token(websocket.headers, websocket.query_params)
-            if not _token_matches(supplied, expected_auth):
-                await websocket.close(code=1008, reason="unauthorized")
+        principal, revoked = _resolve_principal(websocket.headers, websocket.query_params)
+        if principal is None or not principal.can("worker"):
+            if revoked:
+                # Accept first so the client receives close code 4003 ("token revoked").
+                await websocket.accept()
+                await websocket.close(code=4003, reason="token revoked")
                 return
+            await websocket.close(code=1008, reason="unauthorized")
+            return
         await websocket.accept()
         session = None
         writer_task = None
@@ -1096,7 +1203,14 @@ def create_app(
                     default_model=reg.get("default_model"),
                     concurrency=reg.get("concurrency") or 1,
                     version=reg.get("version"),
+                    token_id=principal.id,
+                    token_name=principal.name,
+                    websocket=websocket,
                 )
+                rec = token_store.get(principal.id) if not principal.is_root and principal.id != "open" else None
+                if rec is not None and rec.get("status") != "active":
+                    await websocket.close(code=4003, reason="token revoked")
+                    return
             except ValueError as ve:
                 await websocket.send_json({"type": "error", "error": str(ve)})
                 await websocket.close(code=1003, reason="invalid registration")

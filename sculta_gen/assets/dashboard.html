@@ -263,6 +263,25 @@
   .kv .k { color: var(--muted); }
   .kv .v { word-break: break-all; }
   .actions { display: flex; gap: 8px; margin-top: 16px; flex-wrap: wrap; }
+  /* tokens */
+  .tokens-modal { max-width: 980px; }
+  .tok-form { display: grid; grid-template-columns: 1.4fr 1fr auto; gap: 10px; align-items: end; margin: 10px 0; }
+  .tok-form label, .tok-scopes { font-size: 12px; color: var(--muted); display: block; }
+  .tok-presets { display: flex; gap: 6px; flex-wrap: wrap; margin: 6px 0; }
+  .tok-scopes-row { display: flex; gap: 14px; flex-wrap: wrap; margin: 4px 0 8px; color: var(--text); font-size: 13px; }
+  .tok-scopes-row label { color: var(--text); display: inline-flex; gap: 5px; align-items: center; }
+  .tok-new { border: 1px solid var(--ok); border-radius: 10px; padding: 10px 12px; margin: 10px 0; background: rgba(62,207,142,.06); }
+  .tok-new .row { display: flex; gap: 8px; align-items: center; margin: 6px 0; }
+  .tok-new input, .tok-new textarea { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+  .tok-new textarea { width: 100%; min-height: 96px; background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 8px; }
+  .tok-table-wrap { overflow: auto; margin-top: 10px; }
+  table.tok-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+  table.tok-table th, table.tok-table td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+  table.tok-table th { color: var(--muted); font-weight: 500; }
+  .scope-badge { display: inline-block; padding: 1px 7px; border-radius: 999px; border: 1px solid var(--border); margin-right: 3px; font-size: 11px; }
+  .tok-status.active { color: var(--ok); } .tok-status.revoked { color: var(--err); } .tok-status.expired { color: var(--warn); }
+  body.readonly .mut { display: none !important; }
+  @media (max-width: 720px) { .tok-form { grid-template-columns: 1fr; } }
 </style>
 </head>
 <body>
@@ -271,6 +290,7 @@
   <nav class="tabs-nav">
     <a href="/dashboard" data-link data-nav="jobs">Jobs</a>
     <a href="/dashboard/settings" data-link data-nav="settings">Settings</a>
+    <a href="#" id="tokensBtn" hidden>Tokens</a>
   </nav>
   <div class="spacer"></div>
   <div class="badges" id="liveBadge"></div>
@@ -286,15 +306,15 @@
       <div class="filters" id="statusFilters"></div>
       <div class="filters" id="provFilters"></div>
       <span class="pollinfo" id="pollinfo"></span>
-      <button class="primary" id="newJobBtn">+ New Job</button>
+      <button class="primary mut" id="newJobBtn">+ New Job</button>
     </div>
     <div class="queuebar" id="queueBar">
       <span class="pill queued" id="qStatePill">queue active</span>
       <span class="qstats" id="qStats">running <b>0</b> · queued <b>0</b> · paused <b>0</b></span>
       <span class="qreason" id="qReason" hidden></span>
       <div class="qactions">
-        <button type="button" id="qToggleBtn">Pause Queue</button>
-        <button type="button" id="qResumeAllBtn">Start All Paused</button>
+        <button type="button" class="mut" id="qToggleBtn">Pause Queue</button>
+        <button type="button" class="mut" id="qResumeAllBtn">Start All Paused</button>
       </div>
     </div>
     <div class="workersbar" id="workersBar" hidden>
@@ -320,8 +340,8 @@
         <h1 id="dModel"></h1>
         <span class="muted" id="dStage"></span>
         <span class="muted" id="dElapsed"></span>
-        <button type="button" class="jact" id="dPauseBtn" hidden>Pause</button>
-        <button type="button" class="jact primary" id="dResumeBtn" hidden>Start</button>
+        <button type="button" class="jact mut" id="dPauseBtn" hidden>Pause</button>
+        <button type="button" class="jact primary mut" id="dResumeBtn" hidden>Start</button>
         <span class="linkbox"><input type="text" id="dLink" readonly aria-label="Direct link"><button class="small" id="dCopy">Copy link</button></span>
       </div>
       <div class="progress" id="dProgress" hidden><div></div></div>
@@ -499,6 +519,50 @@
   </div>
 </div>
 
+<div class="overlay" id="tokensOverlay" hidden>
+  <div class="modal tokens-modal" role="dialog" aria-modal="true" aria-labelledby="tokensTitle">
+    <div class="modal-head"><h2 id="tokensTitle">Access tokens</h2><button type="button" id="tokensClose" aria-label="Close">×</button></div>
+    <div class="muted" style="font-size:12.5px">Named tokens with scopes: <b>worker</b> (connect a remote worker only), <b>viewer</b> (read-only dashboard), <b>submit</b> (viewer + create/manage jobs), <b>admin</b> (everything, including tokens). Only a SHA-256 hash is stored; the raw token is shown once.</div>
+    <form id="tokenForm" autocomplete="off">
+      <div class="tok-presets">
+        <button type="button" class="small" data-preset="worker">Worker only (for a friend)</button>
+        <button type="button" class="small" data-preset="viewer">Viewer (read-only)</button>
+        <button type="button" class="small" data-preset="submit">Submit + manage</button>
+        <button type="button" class="small" data-preset="admin">Admin</button>
+      </div>
+      <div class="tok-scopes">Scopes</div>
+      <div class="tok-scopes-row">
+        <label><input type="checkbox" name="tokScope" value="worker" checked> worker</label>
+        <label><input type="checkbox" name="tokScope" value="viewer"> viewer</label>
+        <label><input type="checkbox" name="tokScope" value="submit"> submit</label>
+        <label><input type="checkbox" name="tokScope" value="admin"> admin</label>
+      </div>
+      <div class="tok-form">
+        <div><label for="tokName">Name</label><input type="text" id="tokName" placeholder="friend-alex" maxlength="80" autocomplete="off"></div>
+        <div><label for="tokExpiry">Expiry</label><select id="tokExpiry"><option value="">Never</option><option value="24">24 hours</option><option value="168">7 days</option><option value="720">30 days</option></select></div>
+        <button type="submit" class="primary" id="tokCreateBtn">Create token</button>
+      </div>
+      <div class="msg err" id="tokMsg"></div>
+    </form>
+    <div class="tok-new" id="tokNew" hidden>
+      <b>New token created — copy it now. It will not be shown again.</b>
+      <div class="row"><input type="text" id="tokNewValue" readonly aria-label="New token"><button type="button" class="small" id="tokCopyBtn">Copy token</button><button type="button" class="small" id="tokDismissBtn">Dismiss</button></div>
+      <div id="tokInviteBox" hidden>
+        <div class="muted" style="font-size:12px;margin-top:6px">Friend invite (copy-paste)</div>
+        <textarea id="tokInvite" readonly aria-label="Friend invite"></textarea>
+        <button type="button" class="small" id="tokInviteCopyBtn">Copy invite</button>
+      </div>
+    </div>
+    <div class="tok-table-wrap">
+      <table class="tok-table">
+        <thead><tr><th>Name</th><th>Prefix</th><th>Scopes</th><th>Created</th><th>Expires</th><th>Last used</th><th>Status</th><th></th></tr></thead>
+        <tbody id="tokTableBody"></tbody>
+      </table>
+      <div class="muted" id="tokEmpty" hidden style="padding:8px">No tokens yet.</div>
+    </div>
+  </div>
+</div>
+
 <script>
 (function () {
   "use strict";
@@ -512,7 +576,7 @@
   var state = {
     health: null, authRequired: false, jobs: [], workers: [], workersSummary: null,
     timer: null, route: null, jobId: null, detail: null,
-    filterStatus: "all", filterProv: "all",
+    filterStatus: "all", filterProv: "all", me: null, workerOnly: false, canMutate: true, isAdmin: true,
     file: null, files: [], previewUrl: null, queue: null, tab: "compare", mvState: "idle",
     shownInput: "", shownSheet: "", shownGlb: "",
     iterations: [], iterSel: null, iterKind: "sheet", iterSig: "",
@@ -551,6 +615,8 @@
     if (r.status === 401 && url !== '/health') {
       state.authRequired = true;
       showAuthOverlay(getAuthToken() ? 'Invalid token — please try again.' : '');
+    } else if (r.status === 403 && url !== '/auth/me' && !state.workerOnly) {
+      checkIdentity();
     }
     return r;
   }
@@ -635,6 +701,109 @@
       window.scrollTo(0, 0);
     }
     snapshot();
+  }
+
+
+  // ---------------- identity & scopes ----------------
+  var WORKER_ONLY_MSG = "This is a worker-only token and cannot open the dashboard. Use an admin, submit, or viewer token.";
+  function scopesOf(me) { return (me && me.scopes) || []; }
+  function applyIdentity(me) {
+    state.me = me;
+    var sc = scopesOf(me);
+    var canView = !me || sc.indexOf("viewer") >= 0 || sc.indexOf("submit") >= 0 || sc.indexOf("admin") >= 0;
+    state.workerOnly = !!me && !canView;
+    state.canMutate = !me || sc.indexOf("submit") >= 0 || sc.indexOf("admin") >= 0;
+    state.isAdmin = !me || sc.indexOf("admin") >= 0;
+    document.body.classList.toggle("readonly", !state.canMutate);
+    var tb = $("tokensBtn");
+    if (tb) tb.hidden = !state.isAdmin;
+    if (state.workerOnly) {
+      if (live.ws) { live.gen++; try { live.ws.close(); } catch (e) {} live.ws = null; }
+      showAuthOverlay(WORKER_ONLY_MSG);
+    }
+  }
+  async function checkIdentity() {
+    try {
+      var r = await fetch("/auth/me", { cache: "no-store", headers: authHeaders() });
+      if (r.status === 401) {
+        state.authRequired = true;
+        showAuthOverlay(getAuthToken() ? "Invalid token — please try again." : "");
+        return false;
+      }
+      if (!r.ok) return true;
+      var me = await r.json();
+      applyIdentity(me);
+      return !state.workerOnly;
+    } catch (e) { return true; }
+  }
+
+  // ---------------- tokens (admin) ----------------
+  function fmtIso(v) { if (!v) return "—"; var d = new Date(v); return isNaN(d.getTime()) ? String(v) : d.toLocaleString(); }
+  function slugName(name) { return String(name || "friend").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "friend"; }
+  function buildInvite(token, name) {
+    return "Hi! Please connect your CLI agent (codex / claude / agent) as a remote worker to my sculta-gen.\n\n" +
+      "1. Install the client (needs Python 3.10+ and a logged-in codex, claude or agent):\n" +
+      "pip install \"git+https://github.com/matrunchyk/sculta-gen.git\"\n\n" +
+      "2. Connect (this token only allows worker connections):\n" +
+      "SCULTA_GEN_AUTH_TOKEN=\"" + token + "\" sculta-gen connect --server " + window.location.origin + " --backend auto --name " + slugName(name) + "\n\n" +
+      "3. Press Ctrl+C to disconnect.";
+  }
+  async function copyText(text, btn) {
+    try { await navigator.clipboard.writeText(text); }
+    catch (e) {
+      var ta = document.createElement("textarea"); ta.value = text; document.body.appendChild(ta); ta.select();
+      try { document.execCommand("copy"); } catch (e2) {}
+      document.body.removeChild(ta);
+    }
+    if (btn) { var old = btn.textContent; btn.textContent = "Copied"; setTimeout(function () { btn.textContent = old; }, 1200); }
+  }
+  function renderTokens(list) {
+    var body = $("tokTableBody");
+    body.replaceChildren();
+    $("tokEmpty").hidden = list.length > 0;
+    list.forEach(function (t) {
+      var tr = el("tr");
+      tr.appendChild(el("td", null, t.name));
+      tr.appendChild(el("td", "mono", (t.prefix || "") + "…"));
+      var sc = el("td");
+      (t.scopes || []).forEach(function (x) { sc.appendChild(el("span", "scope-badge", x)); });
+      tr.appendChild(sc);
+      tr.appendChild(el("td", null, fmtIso(t.created_at)));
+      tr.appendChild(el("td", null, t.expires_at ? fmtIso(t.expires_at) : "Never"));
+      tr.appendChild(el("td", null, fmtIso(t.last_used_at)));
+      tr.appendChild(el("td", "tok-status " + t.status, t.status));
+      var act = el("td");
+      if (t.status === "active") {
+        var rb = el("button", "small", "Revoke"); rb.type = "button";
+        rb.addEventListener("click", async function () {
+          if (!window.confirm("Revoke token " + t.name + "? Connected workers using it will be disconnected.")) return;
+          rb.disabled = true;
+          try { await apiFetch("/tokens/" + encodeURIComponent(t.id), { method: "DELETE" }); } catch (e) {}
+          loadTokens();
+        });
+        act.appendChild(rb);
+      }
+      tr.appendChild(act);
+      body.appendChild(tr);
+    });
+  }
+  async function loadTokens() {
+    try {
+      var r = await apiFetch("/tokens");
+      if (!r.ok) { $("tokMsg").textContent = "Could not load tokens (HTTP " + r.status + ")."; return; }
+      var data = await r.json();
+      renderTokens(data.tokens || []);
+    } catch (e) { $("tokMsg").textContent = "Could not load tokens."; }
+  }
+  function openTokens() { $("tokensOverlay").hidden = false; $("tokMsg").textContent = ""; loadTokens(); }
+  function closeTokens() {
+    $("tokensOverlay").hidden = true;
+    // The raw token is shown once: drop it from the DOM when the panel closes.
+    $("tokNew").hidden = true; $("tokNewValue").value = ""; $("tokInvite").value = "";
+  }
+  function setPreset(preset) {
+    var want = { worker: ["worker"], viewer: ["viewer"], submit: ["submit"], admin: ["admin"] }[preset] || [];
+    Array.prototype.forEach.call(document.querySelectorAll('input[name="tokScope"]'), function (c) { c.checked = want.indexOf(c.value) >= 0; });
   }
 
   // ---------------- health / top bar ----------------
@@ -783,6 +952,7 @@
     if (r.page === "detail") await loadDetail(r.id);
   }
   function connectLive() {
+    if (state.workerOnly) return;
     if (live.timer) { clearTimeout(live.timer); live.timer = null; }
     var gen = ++live.gen;
     var proto = location.protocol === "https:" ? "wss://" : "ws://";
@@ -912,12 +1082,12 @@
       m2.appendChild(el("span", "mono", j.job_id.slice(0, 8)));
       m2.appendChild(el("span", null, fmtTime(j.created_at)));
       if (j.status === "paused") {
-        var sbBtn = el("button", "jact primary", "Start");
+        var sbBtn = el("button", "jact primary mut", "Start");
         sbBtn.type = "button"; sbBtn.style.marginLeft = "auto";
         sbBtn.addEventListener("click", function (ev) { ev.preventDefault(); ev.stopPropagation(); postJobAction(j.job_id, "resume"); });
         m2.appendChild(sbBtn);
       } else if (j.status === "queued") {
-        var pbBtn = el("button", "jact", "Pause");
+        var pbBtn = el("button", "jact mut", "Pause");
         pbBtn.type = "button"; pbBtn.style.marginLeft = "auto";
         pbBtn.addEventListener("click", function (ev) { ev.preventDefault(); ev.stopPropagation(); postJobAction(j.job_id, "pause"); });
         m2.appendChild(pbBtn);
@@ -1993,12 +2163,15 @@
     setAuthToken(tok);
     $("authMsg").textContent = "Checking…";
     try {
-      var r = await fetch("/queue", { cache: "no-store", headers: authHeaders() });
+      var r = await fetch("/auth/me", { cache: "no-store", headers: authHeaders() });
       if (r.status === 401) {
         setAuthToken("");
         $("authMsg").textContent = "Invalid token.";
         return;
       }
+      var me = r.ok ? await r.json() : null;
+      applyIdentity(me);
+      if (state.workerOnly) { $("authMsg").textContent = WORKER_ONLY_MSG; return; }
       hideAuthOverlay();
       connectLive();
       render();
@@ -2008,10 +2181,46 @@
   });
 
   // ---------------- boot ----------------
+  $("tokensBtn").addEventListener("click", function (e) { e.preventDefault(); openTokens(); });
+  $("tokensClose").addEventListener("click", closeTokens);
+  $("tokensOverlay").addEventListener("click", function (e) { if (e.target === $("tokensOverlay")) closeTokens(); });
+  $("tokDismissBtn").addEventListener("click", function () { $("tokNew").hidden = true; $("tokNewValue").value = ""; $("tokInvite").value = ""; });
+  $("tokCopyBtn").addEventListener("click", function () { copyText($("tokNewValue").value, $("tokCopyBtn")); });
+  $("tokInviteCopyBtn").addEventListener("click", function () { copyText($("tokInvite").value, $("tokInviteCopyBtn")); });
+  Array.prototype.forEach.call(document.querySelectorAll("[data-preset]"), function (b) {
+    b.addEventListener("click", function () { setPreset(b.getAttribute("data-preset")); });
+  });
+  $("tokenForm").addEventListener("submit", async function (e) {
+    e.preventDefault();
+    var name = ($("tokName").value || "").trim();
+    var scopes = Array.prototype.filter.call(document.querySelectorAll('input[name="tokScope"]'), function (c) { return c.checked; })
+      .map(function (c) { return c.value; });
+    var exp = $("tokExpiry").value;
+    if (!name) { $("tokMsg").textContent = "Enter a name."; return; }
+    if (!scopes.length) { $("tokMsg").textContent = "Select at least one scope."; return; }
+    $("tokMsg").textContent = "";
+    try {
+      var r = await apiFetch("/tokens", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: name, scopes: scopes, ttl_hours: exp ? Number(exp) : null }) });
+      var data = await r.json().catch(function () { return {}; });
+      if (!r.ok) { $("tokMsg").textContent = typeof data.detail === "string" ? data.detail : ("Could not create token (HTTP " + r.status + ")."); return; }
+      $("tokNewValue").value = data.token || "";
+      var isWorker = (data.record && data.record.scopes || []).indexOf("worker") >= 0;
+      $("tokInviteBox").hidden = !isWorker;
+      $("tokInvite").value = isWorker ? buildInvite(data.token || "", name) : "";
+      $("tokNew").hidden = false;
+      $("tokName").value = "";
+      loadTokens();
+    } catch (err) { $("tokMsg").textContent = "Could not create token: " + err.message; }
+  });
+
   setLive("reconnecting");
   (async function () {
     await loadHealth();
-    if (!state.authRequired || getAuthToken()) { connectLive(); render(); }
+    if (!state.authRequired || getAuthToken()) {
+      var ok = await checkIdentity();
+      if (ok) { connectLive(); render(); }
+    }
   })();
 })();
 </script>

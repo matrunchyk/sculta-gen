@@ -94,7 +94,7 @@ All CAD compilation, lint checks, Blender rendering, and output storage stay **o
 
     ```bash
     export SCULTA_GEN_AUTH_TOKEN="$(openssl rand -hex 24)"
-    echo "Share this token privately with friends: $SCULTA_GEN_AUTH_TOKEN"
+    # Keep this admin token private. Create a separate worker-only token for each friend (see below).
 
     docker run -d --name sculta-gen -p 8000:8000 \
       -v "$PWD/data:/data" \
@@ -115,7 +115,7 @@ All CAD compilation, lint checks, Blender rendering, and output storage stay **o
 
     sculta-gen connect \
       --server https://<your-tunnel-url> \
-      --token <SCULTA_GEN_AUTH_TOKEN> \
+      --token <worker-token> \
       --backend codex \
       --name friend-mac
     ```
@@ -171,4 +171,32 @@ sculta-gen connect --server https://<url> --token <tok> --backend claude --name 
 | `--timeout` | `1800` | Per-request CLI timeout in seconds |
 | `--heartbeat` | `20` | WebSocket ping interval in seconds |
 
-If authentication fails (HTTP `401`/`403` or WebSocket close `1008`), `sculta-gen connect` fails fast with **exit code `2`** instead of looping forever.
+If authentication fails (HTTP `401`/`403` or WebSocket close `1008`), `sculta-gen connect` fails fast with **exit code `2`** instead of looping forever. The same happens when the worker's token is revoked: the server closes the connection with code `4003` (`token revoked`), and the client logs `[worker] token revoked or unauthorized — stopping` and exits with code `2`.
+
+## Scoped tokens for friends
+
+`SCULTA_GEN_AUTH_TOKEN` is the **root admin token**. Don't hand it to friends: it grants full access to the dashboard, jobs, and token management. Instead, issue each friend a named token with only the `worker` scope.
+
+| Scope | Allows |
+| --- | --- |
+| `worker` | Connect to `WS /ws/worker` only (plus public `GET /health` and `GET /auth/me`) |
+| `viewer` | Read-only access to jobs, queue, workers, files, logs, and `WS /ws` |
+| `submit` | `viewer` plus creating, pausing, resuming, and queue control |
+| `admin` | Everything, including creating and revoking tokens (the root token is `admin`) |
+
+**From the dashboard:** open **Tokens** (visible to admin tokens), enter a name such as `friend-alex`, pick the **Worker only (for a friend)** preset and an optional expiry, then click **Create token**. The raw token is shown once, together with a ready-to-paste **Friend invite** that already contains the server URL, the token, and a `--name`. The table lists every token with its prefix, scopes, last use, and status, and **Revoke** disconnects any worker currently using that token.
+
+**From the API** (admin token required):
+
+```bash
+# Create a worker-only token (the raw "token" is returned only in this response)
+curl -s -X POST https://<your-server>/tokens   -H "Authorization: Bearer $SCULTA_GEN_AUTH_TOKEN"   -H "Content-Type: application/json"   -d '{"name": "friend-alex", "scopes": ["worker"], "ttl_hours": 168}'
+
+# List tokens (never includes hashes or raw tokens)
+curl -s https://<your-server>/tokens -H "Authorization: Bearer $SCULTA_GEN_AUTH_TOKEN"
+
+# Revoke a token and disconnect its live workers
+curl -s -X DELETE https://<your-server>/tokens/<token-id> -H "Authorization: Bearer $SCULTA_GEN_AUTH_TOKEN"
+```
+
+Only SHA-256 hashes of scoped tokens are stored, in `<jobs dir>/tokens.json` (mode `0600`; override with `SCULTA_GEN_TOKENS_FILE`). A missing or invalid token gets `401`; a valid token without the required scope gets `403`.
