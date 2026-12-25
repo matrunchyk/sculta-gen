@@ -485,6 +485,20 @@
   </div>
 </div>
 
+<div class="auth-backdrop" id="authOverlay" hidden>
+  <div class="auth-box" role="dialog" aria-modal="true" aria-labelledby="authTitle">
+    <h2 id="authTitle">Authentication required</h2>
+    <p>This sculta-gen server is protected by <code>SCULTA_GEN_AUTH_TOKEN</code>. Enter the server token to continue. It is stored only in this browser.</p>
+    <form id="authForm" autocomplete="off">
+      <input type="password" id="authTokenInput" placeholder="Server auth token" autocomplete="off" required>
+      <div class="msg err" id="authMsg" style="margin:0 0 10px"></div>
+      <div class="auth-actions">
+        <button type="submit" class="primary">Connect</button>
+      </div>
+    </form>
+  </div>
+</div>
+
 <script>
 (function () {
   "use strict";
@@ -2001,18 +2015,5 @@
   })();
 })();
 </script>
-<div class="auth-backdrop" id="authOverlay" hidden>
-  <div class="auth-box" role="dialog" aria-modal="true" aria-labelledby="authTitle">
-    <h2 id="authTitle">Authentication required</h2>
-    <p>This sculta-gen server is protected by <code>SCULTA_GEN_AUTH_TOKEN</code>. Enter the server token to continue. It is stored only in this browser.</p>
-    <form id="authForm" autocomplete="off">
-      <input type="password" id="authTokenInput" placeholder="Server auth token" autocomplete="off" required>
-      <div class="msg err" id="authMsg" style="margin:0 0 10px"></div>
-      <div class="auth-actions">
-        <button type="submit" class="primary">Connect</button>
-      </div>
-    </form>
-  </div>
-</div>
 </body>
 </html>
