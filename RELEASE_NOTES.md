@@ -1,5 +1,11 @@
 # Release Notes
 
+## v0.12.4 (2026-12-25)
+
+### Fixes
+
+- checkpoint completed iterations and resume without repeating LLM calls (654935c)
+
 ## v0.12.3 (2026-12-25)
 
 ### Fixes
