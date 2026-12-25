@@ -61,7 +61,18 @@
   h2.sec { margin: 0 0 12px; font-size: 13px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); font-weight: 600; }
 
   .pill { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; }
+  .pill.paused { background: #433419; color: #f2c66b; }
   .pill.queued { background: #2a3140; color: #c3cad6; }
+  .pill.cancelled { background: #2c2d35; color: #9aa4b5; }
+  .queuebar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 0 0 14px; padding: 10px 14px;
+    background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius); font-size: 13px; }
+  .queuebar .qstats { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; color: var(--muted); }
+  .queuebar .qstats b { color: var(--text); font-variant-numeric: tabular-nums; }
+  .queuebar .qreason { color: #f2c66b; font-size: 12px; }
+  .queuebar .qactions { display: flex; gap: 8px; margin-left: auto; flex-wrap: wrap; }
+  .queuebar button, .jcard button.jact, .detail-head button.jact { padding: 5px 11px; font-size: 12px; border-radius: 8px; }
+  .notebox { margin: 10px 0 12px; padding: 10px 12px; border-radius: 10px; border: 1px solid #6b5324;
+    background: #2c2312; color: #f2d591; font-size: 13px; }
   .pill.running { background: #1d3358; color: #8fbcff; }
   .pill.completed { background: #163d2d; color: #6fe0aa; }
   .pill.failed { background: #4a1f2a; color: #ff8ea0; }
@@ -259,6 +270,15 @@
       <span class="pollinfo" id="pollinfo"></span>
       <button class="primary" id="newJobBtn">+ New Job</button>
     </div>
+    <div class="queuebar" id="queueBar">
+      <span class="pill queued" id="qStatePill">queue active</span>
+      <span class="qstats" id="qStats">running <b>0</b> · queued <b>0</b> · paused <b>0</b></span>
+      <span class="qreason" id="qReason" hidden></span>
+      <div class="qactions">
+        <button type="button" id="qToggleBtn">Pause Queue</button>
+        <button type="button" id="qResumeAllBtn">Start All Paused</button>
+      </div>
+    </div>
     <div class="grid" id="jobsGrid"></div>
     <div class="empty" id="jobsEmpty" hidden>No jobs yet. Click <b>+ New Job</b> to generate your first 3D model.</div>
   </section>
@@ -277,9 +297,12 @@
         <h1 id="dModel"></h1>
         <span class="muted" id="dStage"></span>
         <span class="muted" id="dElapsed"></span>
+        <button type="button" class="jact" id="dPauseBtn" hidden>Pause</button>
+        <button type="button" class="jact primary" id="dResumeBtn" hidden>Start</button>
         <span class="linkbox"><input type="text" id="dLink" readonly aria-label="Direct link"><button class="small" id="dCopy">Copy link</button></span>
       </div>
       <div class="progress" id="dProgress" hidden><div></div></div>
+      <div class="notebox" id="dNote" hidden></div>
       <div class="errbox" id="dError" hidden></div>
 
       <div class="card">
@@ -392,6 +415,9 @@
   <option value="claude-opus-5-5"></option>
   <option value="gemini-4-neon"></option>
   <option value="gemini-4-hydrogen"></option>
+  <option value="codex"></option>
+  <option value="claude"></option>
+  <option value="agent"></option>
 </datalist>
 
 <!-- ============ New Job modal ============ -->
@@ -401,14 +427,18 @@
     <form id="jobform" novalidate>
       <div class="drop" id="drop" tabindex="0" role="button" aria-label="Choose or drop an image">
         <img id="preview" alt="" hidden>
-        <div id="droptext">Drop an image here, paste, or <u>click to choose</u><br><span style="font-size:12px">PNG, JPG or WebP — single view or multi-view collage</span></div>
+        <div id="droptext">Drop image(s) here, paste, or <u>click to choose</u><br><span style="font-size:12px">PNG, JPG or WebP — select multiple files to upload a batch</span></div>
         <div class="fname" id="fname"></div>
       </div>
-      <input type="file" id="image" accept="image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp" hidden>
+      <input type="file" id="image" accept="image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp" multiple hidden>
       <label for="provider">Provider</label>
       <select id="provider"></select>
+      <div id="baseUrlWrap" hidden>
+        <label for="base_url">Bridge / Base URL (optional)</label>
+        <input type="text" id="base_url" placeholder="e.g. http://host.docker.internal:8765/v1" autocomplete="off">
+      </div>
       <label for="model">Model</label>
-      <input type="text" id="model" list="modelpresets" placeholder="e.g. gpt-6.2-sol" autocomplete="off">
+      <input type="text" id="model" list="modelpresets" placeholder="e.g. gpt-6.2-sol or codex" autocomplete="off">
       <div class="row3">
         <div><label for="iters">Iterations</label><input type="number" id="iters" min="1" max="10"></div>
         <div><label for="input_mode">Input mode</label>
@@ -421,6 +451,7 @@
         <div><label for="max_image_size">Max image size (px)</label><input type="number" id="max_image_size" min="256" max="4096" step="64"></div>
       </div>
       <div class="checkrow"><label class="check"><input type="checkbox" id="postprocess" checked> Blender post-process (bevel, normals, PBR, studio render)</label></div>
+      <div class="checkrow"><label class="check"><input type="checkbox" id="pausedChk"> Add paused (to pool)</label></div>
       <label for="prompt">Prompt (optional)</label>
       <textarea id="prompt" placeholder="Extra description of the object, details or materials to keep"></textarea>
       <div class="defaults-note" id="modalDefaults"></div>
@@ -435,14 +466,14 @@
   "use strict";
   var $ = function (id) { return document.getElementById(id); };
   var PROVIDERS = ["openai", "anthropic", "gemini"];
-  var DEFAULT_MODELS = { openai: "gpt-6.2-sol", anthropic: "claude-opus-5-6", gemini: "gemini-4-neon" };
+  var DEFAULT_MODELS = { openai: "gpt-6.2-sol", anthropic: "claude-opus-5-6", gemini: "gemini-4-neon", "openai-compat": "codex", cli: "codex" };
   var DL_FILES = ["model.glb", "model_raw.glb", "model.sculta", "build.py", "preview_sheet.png", "metrics.json", "rig.json"];
   var SETTINGS_KEY = "sculta.settings.v03";
   var FACTORY = { provider: "openai", model: "", iters: 3, input_mode: "auto", effort: "", max_repairs: 3, max_image_size: 1600, postprocess: true };
   var state = {
     health: null, jobs: [], timer: null, route: null, jobId: null, detail: null,
     filterStatus: "all", filterProv: "all",
-    file: null, previewUrl: null, tab: "compare", mvState: "idle",
+    file: null, files: [], previewUrl: null, queue: null, tab: "compare", mvState: "idle",
     shownInput: "", shownSheet: "", shownGlb: "",
     iterations: [], iterSel: null, iterKind: "sheet", iterSig: "",
   };
@@ -541,19 +572,80 @@
       pb.replaceChildren();
       var cfg = h.providers_configured || {};
       (h.providers || PROVIDERS).forEach(function (p) { pb.appendChild(badge(p + (cfg[p] ? "" : " · no key"), cfg[p] ? "on" : "off")); });
+      if (h.cli_available) pb.appendChild(badge("cli (" + (h.cli_backends || []).join(",") + ")", "on"));
+      renderQueueBar();
       if (state.route && state.route.page === "settings") renderServerInfo();
     } catch (e) {
       sb.replaceChildren(badge("offline", "bad"));
     }
   }
+  function allProviderNames() {
+    var h = state.health;
+    var list = (h && h.providers ? h.providers.slice() : PROVIDERS.slice());
+    if (h && Array.isArray(h.extra_providers)) {
+      h.extra_providers.forEach(function (p) { if (list.indexOf(p) < 0) list.push(p); });
+    } else {
+      ["openai-compat", "cli"].forEach(function (p) { if (list.indexOf(p) < 0) list.push(p); });
+    }
+    return list;
+  }
   function fillProviderSelect(sel, selected) {
     var cfg = (state.health && state.health.providers_configured) || {};
     sel.replaceChildren();
-    PROVIDERS.forEach(function (p) {
-      var o = el("option", null, state.health ? p + (cfg[p] ? " (key configured)" : " (no API key)") : p);
+    allProviderNames().forEach(function (p) {
+      var note = "";
+      if (state.health) {
+        if (p === "cli") note = cfg[p] ? " (CLI detected)" : " (no CLI on PATH)";
+        else if (p === "openai-compat") note = cfg[p] ? " (URL configured)" : " (enter base URL)";
+        else note = cfg[p] ? " (key configured)" : " (no API key)";
+      }
+      var o = el("option", null, p + note);
       o.value = p; sel.appendChild(o);
     });
-    if (selected) sel.value = selected;
+    if (selected && Array.prototype.some.call(sel.options, function (o) { return o.value === selected; })) sel.value = selected;
+  }
+  function renderQueueBar() {
+    var q = state.queue;
+    var pill = $("qStatePill"), stats = $("qStats"), reason = $("qReason");
+    var toggle = $("qToggleBtn"), resAll = $("qResumeAllBtn");
+    if (!pill || !stats) return;
+    var counts = (q && q.counts) || {
+      running: state.jobs.filter(function (j) { return j.status === "running"; }).length,
+      queued: state.jobs.filter(function (j) { return j.status === "queued"; }).length,
+      paused: state.jobs.filter(function (j) { return j.status === "paused"; }).length,
+    };
+    var paused = q ? !!q.paused : !!(state.health && state.health.queue_paused);
+    pill.className = "pill " + (paused ? "paused" : "completed");
+    pill.textContent = paused ? "queue paused" : "queue active";
+    stats.innerHTML = "running <b>" + (counts.running || 0) + "</b> · queued <b>" + (counts.queued || 0) + "</b> · paused <b>" + (counts.paused || 0) + "</b>";
+    if (paused && q && q.reason) { reason.hidden = false; reason.textContent = q.reason; }
+    else { reason.hidden = true; reason.textContent = ""; }
+    toggle.textContent = paused ? "Resume Queue" : "Pause Queue";
+    toggle.className = paused ? "primary" : "";
+    resAll.disabled = !(counts.paused > 0);
+    resAll.textContent = counts.paused > 0 ? ("Start All Paused (" + counts.paused + ")") : "Start All Paused";
+  }
+  async function loadQueue() {
+    try { state.queue = await getJSON("/queue"); renderQueueBar(); } catch (e) {}
+  }
+  async function postQueueAction(url) {
+    try {
+      var r = await fetch(url, { method: "POST" });
+      if (!r.ok) return;
+      var data = await r.json();
+      state.queue = data.queue || data;
+      renderQueueBar();
+      await snapshot();
+    } catch (e) {}
+  }
+  async function postJobAction(jobId, action) {
+    try {
+      var r = await fetch("/jobs/" + encodeURIComponent(jobId) + "/" + action, { method: "POST" });
+      if (!r.ok) return;
+      var j = await r.json();
+      onJobUpdate(j);
+      loadQueue();
+    } catch (e) {}
   }
 
   // ---------------- live updates (WebSocket, no polling) ----------------
@@ -584,12 +676,15 @@
       live.delay = 1000;
       setLive("live");
       loadHealth();
+      loadQueue();
       snapshot(); // one-shot sync of current state; afterwards only WebSocket messages update the UI
     };
     ws.onmessage = function (ev) {
       var msg;
       try { msg = JSON.parse(ev.data); } catch (e) { return; }
-      if (msg.type === "job_update" && msg.job) onJobUpdate(msg.job);
+      if (msg.type === "hello" && msg.queue) { state.queue = msg.queue; renderQueueBar(); }
+      else if (msg.type === "queue_update" && msg.queue) { state.queue = msg.queue; renderQueueBar(); }
+      else if (msg.type === "job_update" && msg.job) { onJobUpdate(msg.job); renderQueueBar(); }
       else if (msg.type === "job_log") onJobLog(msg.job_id, msg.line);
     };
     ws.onclose = function () { if (gen === live.gen) scheduleReconnect(); };
@@ -627,14 +722,14 @@
   // ---------------- Page 1: jobs list ----------------
   function renderFilters() {
     var sf = $("statusFilters"); sf.replaceChildren();
-    [["all", "All"], ["queued", "Queued"], ["running", "Running"], ["completed", "Completed"], ["failed", "Failed"]].forEach(function (kv) {
+    [["all", "All"], ["paused", "Paused"], ["queued", "Queued"], ["running", "Running"], ["completed", "Completed"], ["failed", "Failed"]].forEach(function (kv) {
       var n = kv[0] === "all" ? state.jobs.length : state.jobs.filter(function (j) { return j.status === kv[0]; }).length;
       var b = el("button", state.filterStatus === kv[0] ? "active" : "", kv[1] + " " + n);
       b.type = "button"; b.addEventListener("click", function () { state.filterStatus = kv[0]; renderJobs(); });
       sf.appendChild(b);
     });
     var pf = $("provFilters"); pf.replaceChildren();
-    var provs = PROVIDERS.filter(function (p) { return state.jobs.some(function (j) { return j.provider === p; }); });
+    var provs = allProviderNames().filter(function (p) { return state.jobs.some(function (j) { return j.provider === p; }); });
     if (provs.length > 1 || (state.filterProv !== "all")) {
       pf.appendChild(el("span", "sep"));
       ["all"].concat(provs).forEach(function (p) {
@@ -653,6 +748,7 @@
   }
   function renderJobs() {
     renderFilters();
+    renderQueueBar();
     var grid = $("jobsGrid");
     var jobs = state.jobs.filter(function (j) {
       return (state.filterStatus === "all" || j.status === state.filterStatus) && (state.filterProv === "all" || j.provider === state.filterProv);
@@ -685,6 +781,17 @@
       var m2 = el("div", "jmeta");
       m2.appendChild(el("span", "mono", j.job_id.slice(0, 8)));
       m2.appendChild(el("span", null, fmtTime(j.created_at)));
+      if (j.status === "paused") {
+        var sbBtn = el("button", "jact primary", "Start");
+        sbBtn.type = "button"; sbBtn.style.marginLeft = "auto";
+        sbBtn.addEventListener("click", function (ev) { ev.preventDefault(); ev.stopPropagation(); postJobAction(j.job_id, "resume"); });
+        m2.appendChild(sbBtn);
+      } else if (j.status === "queued") {
+        var pbBtn = el("button", "jact", "Pause");
+        pbBtn.type = "button"; pbBtn.style.marginLeft = "auto";
+        pbBtn.addEventListener("click", function (ev) { ev.preventDefault(); ev.stopPropagation(); postJobAction(j.job_id, "pause"); });
+        m2.appendChild(pbBtn);
+      }
       body.appendChild(m2);
       a.appendChild(body);
       frag.appendChild(a);
@@ -701,21 +808,44 @@
   var drop = $("drop"), fileInput = $("image");
   function formMsg(text, cls) { var m = $("formmsg"); m.textContent = text; m.className = "msg " + (cls || ""); }
   function clearFile() {
-    state.file = null; fileInput.value = "";
+    state.file = null; state.files = []; fileInput.value = "";
     if (state.previewUrl) { URL.revokeObjectURL(state.previewUrl); state.previewUrl = null; }
     $("preview").hidden = true; $("preview").removeAttribute("src"); $("droptext").hidden = false; $("fname").textContent = "";
   }
-  function setFile(f) {
-    if (!f) return;
-    var okType = /^image\/(png|jpeg|webp)$/.test(f.type) || /\.(png|jpe?g|webp)$/i.test(f.name || "");
-    if (!okType) { formMsg("Please choose a PNG, JPG or WebP image.", "err"); return; }
-    state.file = f;
+  function setFiles(fileList) {
+    var arr = Array.prototype.slice.call(fileList || []).filter(Boolean);
+    if (!arr.length) return;
+    var valid = arr.filter(function (f) {
+      return /^image\/(png|jpeg|webp)$/.test(f.type) || /\.(png|jpe?g|webp)$/i.test(f.name || "");
+    });
+    if (!valid.length) { formMsg("Please choose PNG, JPG or WebP image(s).", "err"); return; }
+    state.files = valid;
+    state.file = valid[0];
     if (state.previewUrl) URL.revokeObjectURL(state.previewUrl);
-    state.previewUrl = URL.createObjectURL(f);
+    state.previewUrl = URL.createObjectURL(valid[0]);
     $("preview").src = state.previewUrl; $("preview").hidden = false;
     $("droptext").hidden = true;
-    $("fname").textContent = (f.name || "image") + " · " + fmtBytes(f.size);
-    formMsg("", "");
+    var totalBytes = valid.reduce(function (s, f) { return s + (f.size || 0); }, 0);
+    $("fname").textContent = valid.length === 1
+      ? ((valid[0].name || "image") + " · " + fmtBytes(valid[0].size))
+      : (valid.length + " images selected · " + fmtBytes(totalBytes));
+    $("submitBtn").textContent = valid.length > 1
+      ? ($("pausedChk").checked ? "Add " + valid.length + " paused" : "Upload " + valid.length + " jobs")
+      : ($("pausedChk").checked ? "Add paused to pool" : "Generate 3D model");
+    if (valid.length < arr.length) formMsg("Skipped " + (arr.length - valid.length) + " non-image file(s).", "");
+    else formMsg("", "");
+  }
+  function setFile(f) { setFiles(f ? [f] : []); }
+  function syncModalProviderUI() {
+    var p = $("provider").value;
+    $("baseUrlWrap").hidden = (p !== "openai-compat");
+  }
+  function syncSubmitLabel() {
+    var n = state.files.length || 0;
+    var p = $("pausedChk").checked;
+    $("submitBtn").textContent = n > 1
+      ? (p ? "Add " + n + " paused" : "Upload " + n + " jobs")
+      : (p ? "Add paused to pool" : "Generate 3D model");
   }
   function openModal() {
     var s = loadSettings();
@@ -725,6 +855,10 @@
     $("iters").value = s.iters; $("input_mode").value = s.input_mode; $("effort").value = s.effort || "";
     $("max_repairs").value = s.max_repairs; $("max_image_size").value = s.max_image_size;
     $("postprocess").checked = s.postprocess !== false;
+    $("pausedChk").checked = false;
+    $("base_url").value = "";
+    syncModalProviderUI();
+    syncSubmitLabel();
     $("prompt").value = "";
     var saved = false; try { saved = !!localStorage.getItem(SETTINGS_KEY); } catch (e) {}
     $("modalDefaults").innerHTML = "";
@@ -744,47 +878,71 @@
   document.addEventListener("keydown", function (e) { if (e.key === "Escape" && !$("modal").hidden) closeModal(); });
   drop.addEventListener("click", function () { fileInput.click(); });
   drop.addEventListener("keydown", function (e) { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); fileInput.click(); } });
-  fileInput.addEventListener("change", function () { setFile(fileInput.files[0]); });
+  fileInput.addEventListener("change", function () { setFiles(fileInput.files); });
   ["dragenter", "dragover"].forEach(function (ev) { drop.addEventListener(ev, function (e) { e.preventDefault(); drop.classList.add("over"); }); });
   ["dragleave", "drop"].forEach(function (ev) { drop.addEventListener(ev, function (e) { e.preventDefault(); drop.classList.remove("over"); }); });
-  drop.addEventListener("drop", function (e) { if (e.dataTransfer && e.dataTransfer.files.length) setFile(e.dataTransfer.files[0]); });
+  drop.addEventListener("drop", function (e) { if (e.dataTransfer && e.dataTransfer.files.length) setFiles(e.dataTransfer.files); });
   document.addEventListener("paste", function (e) {
     if ($("modal").hidden) return;
     var items = (e.clipboardData && e.clipboardData.items) || [];
     for (var i = 0; i < items.length; i++) if (items[i].type.indexOf("image/") === 0) { setFile(items[i].getAsFile()); break; }
   });
-  $("provider").addEventListener("change", function () { $("model").value = modelFor(loadSettings(), $("provider").value); });
+  $("provider").addEventListener("change", function () { $("model").value = modelFor(loadSettings(), $("provider").value); syncModalProviderUI(); });
+  $("pausedChk").addEventListener("change", syncSubmitLabel);
+  $("qToggleBtn").addEventListener("click", function () {
+    var paused = state.queue ? !!state.queue.paused : !!(state.health && state.health.queue_paused);
+    postQueueAction(paused ? "/queue/resume" : "/queue/pause");
+  });
+  $("qResumeAllBtn").addEventListener("click", function () { postQueueAction("/jobs/resume-all"); });
+  $("dPauseBtn").addEventListener("click", function () { if (state.detail) postJobAction(state.detail.job_id, "pause"); });
+  $("dResumeBtn").addEventListener("click", function () { if (state.detail) postJobAction(state.detail.job_id, "resume"); });
 
   $("jobform").addEventListener("submit", async function (e) {
     e.preventDefault();
-    if (!state.file) { formMsg("Choose an input image first.", "err"); return; }
+    var files = state.files.length ? state.files : (state.file ? [state.file] : []);
+    if (!files.length) { formMsg("Choose input image(s) first.", "err"); return; }
     var provider = $("provider").value, model = $("model").value.trim();
     if (!provider) { formMsg("No provider selected.", "err"); return; }
     if (!model) { formMsg("Enter a model name.", "err"); return; }
     var iters = parseInt($("iters").value, 10);
     if (!(iters >= 1 && iters <= 10)) { formMsg("Iterations must be between 1 and 10.", "err"); return; }
-    var fd = new FormData();
-    fd.append("image", state.file, state.file.name || "input.png");
-    fd.append("provider", provider);
-    fd.append("model", model);
-    fd.append("iters", String(iters));
-    fd.append("input_mode", $("input_mode").value);
-    if ($("effort").value) fd.append("effort", $("effort").value);
-    if ($("prompt").value.trim()) fd.append("prompt", $("prompt").value.trim());
-    var rep = parseInt($("max_repairs").value, 10); if (rep >= 0) fd.append("max_repairs", String(rep));
-    var mis = parseInt($("max_image_size").value, 10); if (mis >= 64) fd.append("max_image_size", String(mis));
-    fd.append("postprocess", $("postprocess").checked ? "true" : "false");
-    $("submitBtn").disabled = true; formMsg("Uploading…", "");
+    var addPaused = $("pausedChk").checked;
+    var baseUrl = ($("base_url").value || "").trim();
+    $("submitBtn").disabled = true;
+    var created = [];
     try {
-      var r = await fetch("/jobs", { method: "POST", body: fd });
-      var body = null; try { body = await r.json(); } catch (err) {}
-      if (r.status !== 202) {
-        var d = body && body.detail;
-        formMsg("Error " + r.status + ": " + (typeof d === "string" ? d : JSON.stringify(d || body || "")), "err");
-        return;
+      for (var i = 0; i < files.length; i++) {
+        formMsg(files.length > 1 ? ("Uploading " + (i + 1) + "/" + files.length + "…") : "Uploading…", "");
+        var fd = new FormData();
+        fd.append("image", files[i], files[i].name || "input.png");
+        fd.append("provider", provider);
+        fd.append("model", model);
+        fd.append("iters", String(iters));
+        fd.append("input_mode", $("input_mode").value);
+        if ($("effort").value) fd.append("effort", $("effort").value);
+        if ($("prompt").value.trim()) fd.append("prompt", $("prompt").value.trim());
+        var rep = parseInt($("max_repairs").value, 10); if (rep >= 0) fd.append("max_repairs", String(rep));
+        var mis = parseInt($("max_image_size").value, 10); if (mis >= 64) fd.append("max_image_size", String(mis));
+        fd.append("postprocess", $("postprocess").checked ? "true" : "false");
+        fd.append("paused", addPaused ? "true" : "false");
+        if (provider === "openai-compat" && baseUrl) fd.append("base_url", baseUrl);
+        var r = await fetch("/jobs", { method: "POST", body: fd });
+        var body = null; try { body = await r.json(); } catch (err) {}
+        if (r.status !== 202) {
+          var d = body && body.detail;
+          formMsg("Error " + r.status + " on " + (files[i].name || "file") + ": " + (typeof d === "string" ? d : JSON.stringify(d || body || "")), "err");
+          return;
+        }
+        created.push(body);
       }
       closeModal();
-      navigate("/dashboard/jobs/" + encodeURIComponent(body.job_id));
+      loadQueue();
+      if (created.length === 1 && !addPaused) {
+        navigate("/dashboard/jobs/" + encodeURIComponent(created[0].job_id));
+      } else {
+        await snapshot();
+        navigate("/dashboard");
+      }
     } catch (err) {
       formMsg("Request failed: " + err.message, "err");
     } finally {
@@ -833,6 +991,10 @@
     var pr = $("dProgress");
     if (isActive(j) && j.iters) { pr.hidden = false; pr.firstElementChild.style.width = Math.min(100, Math.round(100 * (j.iteration || 0) / j.iters)) + "%"; }
     else pr.hidden = true;
+    $("dPauseBtn").hidden = (j.status !== "queued");
+    $("dResumeBtn").hidden = (j.status !== "paused");
+    var nb = $("dNote");
+    if (j.status_note) { nb.hidden = false; nb.textContent = j.status_note; } else { nb.hidden = true; nb.textContent = ""; }
     var eb = $("dError");
     if (j.error) { eb.hidden = false; eb.textContent = j.error; } else { eb.hidden = true; }
 
@@ -1676,7 +1838,9 @@
       ["Workers", h.workers != null ? String(h.workers) : "—"],
       ["Jobs directory", h.jobs_dir || "—"],
       ["Dashboard", h.dashboard ? "enabled" : "disabled"],
+      ["Queue paused", h.queue_paused ? "yes" : "no"],
     ];
+    if (h.cli_available) rows.push(["CLI backends", (h.cli_backends || []).join(", ")]);
     (h.providers || PROVIDERS).forEach(function (p) { rows.push(["Provider: " + p, cfg[p] ? "key configured" : "no API key"]); });
     rows.forEach(function (kv) { box.appendChild(el("span", "k", kv[0])); box.appendChild(el("span", "v" + (kv[0] === "Jobs directory" || kv[0] === "sculta binary" ? " mono" : ""), kv[1])); });
   }

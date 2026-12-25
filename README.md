@@ -186,7 +186,58 @@ If Blender is missing or a Blender pass fails, the job logs a warning and falls 
 | `GET /jobs/{job_id}/iterations/{filename}` | `vN_sheet.png`, `vN_hero.png`, `vN_eval.json` |
 | `GET /dashboard`, `/dashboard/jobs/{job_id}`, `/dashboard/settings` | Web UI, only when enabled |
 
-Jobs live in `<jobs-dir>/<job_id>/`; jobs interrupted by a restart are marked `failed`. Every job log line is mirrored to stdout as `[job <id8>] ...`.
+Jobs live in `<jobs-dir>/<job_id>/`; `paused` and `queued` jobs (with `request.json`) survive restarts, while interrupted `running` jobs are marked `failed`. Every job log line is mirrored to stdout as `[job <id8>] ...`.
+
+
+## CLI subscriptions & local host bridge (no API keys required)
+
+If you prefer using your existing **Codex**, **Claude Code**, or **agent** CLI subscription instead of API credits:
+
+### Option A: Local host bridge + Dockerized `sculta-gen` (recommended)
+
+Run the OpenAI-compatible bridge on your host (where the CLI is logged in — no OAuth tokens or Keychain entries enter Docker):
+
+```bash
+sculta-gen bridge --host 0.0.0.0 --port 8765 --default-backend codex
+# Optional bearer auth:
+SCULTA_BRIDGE_TOKEN=secret sculta-gen bridge --host 0.0.0.0 --port 8765 --default-backend codex
+```
+
+Bridge endpoints: `GET /health`, `GET /v1/models`, `POST /v1/chat/completions` (SSE streaming and non-streaming; returns HTTP `429` with `Retry-After` on subscription rate limits).
+
+Then connect Dockerized `sculta-gen` (on macOS Docker Desktop, `host.docker.internal` reaches the host):
+
+```bash
+docker run -d --name sculta-gen -p 8000:8000 \
+  -v sculta-jobs:/data \
+  -e SCULTA_OPENAI_BASE_URL=http://host.docker.internal:8765/v1 \
+  -e SCULTA_AUTO_PAUSE_ON_RATE_LIMIT=true \
+  matrunchyk/sculta-gen:latest --serve --dashboard
+```
+
+Submit jobs with `provider=openai-compat` and `model=codex` (or `codex/<model>`, `claude`, `claude/<model>`, `agent`, `agent/<model>`).
+
+### Option B: Native `--provider cli` (no HTTP hop)
+
+When running `sculta-gen` directly on a machine where `codex`, `claude`, or `agent` is on `PATH`:
+
+```bash
+sculta-gen input.png --provider cli --model codex --out out
+```
+
+## Persistent job pool & `paused` status
+
+Upload a batch of images as `paused` jobs and let the worker pool drain them on demand:
+
+- `POST /jobs` accepts optional `paused=true` and `base_url=http://...` (non-secret config is saved in `<job_dir>/request.json`; secrets and API keys are never persisted).
+- Both `paused` and `queued` jobs survive server restarts (interrupted `running` jobs are marked `failed`).
+- Pool & queue endpoints:
+  - `GET /queue` — global pause state, reason, counts, and worker count
+  - `POST /queue/pause` / `POST /queue/resume` — persist global queue pause in `<jobs_dir>/queue_state.json`
+  - `POST /jobs/{job_id}/pause` / `POST /jobs/{job_id}/resume` — per-job `queued` ⇄ `paused`
+  - `POST /jobs/resume-all` / `POST /jobs/pause-all` — bulk transitions (FIFO creation order)
+- `SCULTA_AUTO_PAUSE_ON_RATE_LIMIT` (default `true`): when a job hits HTTP `429` or subscription quota exhaustion, the global queue pauses automatically and that job returns to `paused` with a `status_note` so it can be resumed cleanly later.
+- `/dashboard` adds multi-file upload, an **Add paused (to pool)** checkbox, a queue status/control bar, **Start** / **Pause** per-job buttons, and a `Paused` status filter.
 
 ## Development and agent docs
 

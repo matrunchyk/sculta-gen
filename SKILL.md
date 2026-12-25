@@ -55,3 +55,16 @@ docker run --rm -v "$PWD:/work" -e OPENAI_API_KEY="$OPENAI_API_KEY" \
   matrunchyk/sculta-gen:latest /work/ref.png --out /work/out --provider openai --model gpt-5.4
 ```
 Pass `--no-postprocess` to skip Blender or `--raw-sculta` to skip Python builder mode. Add `--export stl,step,3mf,usdz,obj,svg` (comma-separated or repeated) to also write those formats into the output directory.
+
+
+## Subscription CLI Mode (No API Keys)
+Run on the host where `codex`, `claude`, or `agent` is authenticated:
+```bash
+sculta-gen bridge --host 0.0.0.0 --port 8765 --default-backend codex
+```
+Connect Docker `sculta-gen` with `-e SCULTA_OPENAI_BASE_URL=http://host.docker.internal:8765/v1` and submit jobs with `provider=openai-compat`, `model=codex` (or `codex/<model>`, `claude`, `agent`). For native runs without Docker, use `--provider cli --model codex`.
+
+## Persistent Job Pool & Queue Control
+- Upload paused: `POST /jobs` with `-F "paused=true"` (survives restarts via non-secret `request.json`).
+- Global queue: `GET /queue`, `POST /queue/pause`, `POST /queue/resume`.
+- Per-job & bulk: `POST /jobs/<id>/pause`, `POST /jobs/<id>/resume`, `POST /jobs/resume-all`, `POST /jobs/pause-all`.

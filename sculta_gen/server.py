@@ -1,4 +1,4 @@
-"""Thin FastAPI HTTP service: POST /jobs, GET /jobs/{id}, file downloads, optional /dashboard UI."""
+"""Thin FastAPI HTTP service: POST /jobs, persistent paused/queued pool, GET /jobs/{id}, optional /dashboard UI."""
 from __future__ import annotations
 
 import asyncio
@@ -10,16 +10,24 @@ import threading
 import time
 import traceback
 import uuid
-from concurrent.futures import ThreadPoolExecutor
 from importlib.resources import files
+from urllib.parse import urlparse, urlunparse
 
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi import Body, FastAPI, File, Form, HTTPException, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response
 
 from . import __version__
+from .cli_backends import CLIRateLimitError, available_backends, is_rate_limit_text
 from .pipeline import GenOptions, INPUT_MODES, generate_model
 from .postprocess import blender_concurrency, blender_threads, blender_version, parse_bool, resolve_blender
-from .providers import PROVIDERS, configured_providers, normalize_provider
+from .providers import (
+    ALL_PROVIDERS,
+    EXTRA_PROVIDERS,
+    PROVIDERS,
+    RateLimitError,
+    configured_providers,
+    normalize_provider,
+)
 from .sculta_runner import EXPORT_FORMATS, ScultaNotFound, draw_blueprint, export_model, resolve_sculta, sculta_version
 
 ALLOWED_FILES = {
@@ -39,6 +47,7 @@ MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 MAX_LOG_TAIL_BYTES = 256 * 1024
 ITER_FILE_RE = re.compile(r"^v(\d+)_(sheet|hero)\.png$|^v(\d+)_eval\.json$")
 ITER_ANY_RE = re.compile(r"^v(\d+)(?:[._]|$)")
+JOB_STATUSES = ("paused", "queued", "running", "completed", "failed", "cancelled")
 
 _lock = threading.Lock()
 
@@ -95,6 +104,25 @@ def jobs_dir() -> str:
     return os.path.abspath(os.environ.get("SCULTA_GEN_JOBS_DIR", "/data/jobs"))
 
 
+def _auto_pause_enabled() -> bool:
+    raw = os.environ.get("SCULTA_AUTO_PAUSE_ON_RATE_LIMIT", "true").strip().lower()
+    return raw not in ("0", "false", "no", "off")
+
+
+def _sanitize_base_url(url: str) -> str | None:
+    raw = (url or "").strip()
+    if not raw:
+        return None
+    parsed = urlparse(raw)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        raise HTTPException(status_code=400, detail="base_url must be a valid http:// or https:// URL")
+    # Strip any embedded userinfo (never persist credentials in request.json / job.json)
+    host = parsed.hostname or ""
+    if parsed.port:
+        host = f"{host}:{parsed.port}"
+    return urlunparse((parsed.scheme, host, parsed.path.rstrip("/"), "", "", ""))
+
+
 def _job_dir(job_id: str) -> str:
     if not JOB_ID_RE.match(job_id or ""):
         raise HTTPException(status_code=404, detail="job not found")
@@ -142,11 +170,119 @@ def _update_job(d: str, **changes) -> dict:
     return job
 
 
+_ALLOWED_REQUEST_KEYS = (
+    "provider", "model", "iters", "prompt", "input_mode", "effort",
+    "max_tokens", "max_repairs", "max_image_size", "builder_mode",
+    "postprocess", "lint_profile", "base_url", "image_filename",
+)
+
+
+def _write_request(d: str, req: dict) -> None:
+    """Persist ONLY non-secret job configuration for pause/resume and restart recovery."""
+    safe = {k: req.get(k) for k in _ALLOWED_REQUEST_KEYS}
+    with _lock:
+        tmp = os.path.join(d, "request.json.tmp")
+        with open(tmp, "w") as f:
+            json.dump(safe, f, indent=2)
+        os.replace(tmp, os.path.join(d, "request.json"))
+
+
+def _read_request(d: str) -> dict | None:
+    p = _safe_path(d, "request.json")
+    if not p or not os.path.isfile(p):
+        return None
+    try:
+        with _lock:
+            with open(p) as f:
+                data = json.load(f)
+        return data if isinstance(data, dict) else None
+    except Exception:
+        return None
+
+
+def _request_to_options(d: str, req: dict) -> tuple[str, GenOptions] | tuple[None, None]:
+    img_name = os.path.basename(str(req.get("image_filename") or ""))
+    if not img_name:
+        return None, None
+    img_path = _safe_path(d, img_name)
+    if not img_path or not os.path.isfile(img_path):
+        return None, None
+    opts = GenOptions(
+        provider=str(req.get("provider") or ""),
+        model=str(req.get("model") or ""),
+        out_dir=os.path.join(d, "out"),
+        iters=int(req.get("iters") or 3),
+        max_repairs=max(0, int(req.get("max_repairs") if req.get("max_repairs") is not None else 3)),
+        prompt=str(req.get("prompt") or ""),
+        input_mode=str(req.get("input_mode") or "auto"),
+        effort=req.get("effort") or None,
+        max_tokens=req.get("max_tokens") or None,
+        max_image_size=int(req.get("max_image_size") or 1600),
+        builder_mode=str(req.get("builder_mode") or "python"),
+        postprocess=bool(True if req.get("postprocess") is None else req.get("postprocess")),
+        lint_profile=req.get("lint_profile") or None,
+        base_url=req.get("base_url") or None,
+    )
+    return img_path, opts
+
+
+def _queue_state_path(root: str) -> str:
+    return os.path.join(root, "queue_state.json")
+
+
+def _read_queue_state(root: str) -> dict:
+    p = _queue_state_path(root)
+    if not os.path.isfile(p):
+        return {"paused": False, "reason": None, "updated_at": None}
+    try:
+        with open(p) as f:
+            data = json.load(f)
+        if not isinstance(data, dict):
+            return {"paused": False, "reason": None, "updated_at": None}
+        return {
+            "paused": bool(data.get("paused", False)),
+            "reason": data.get("reason") or None,
+            "updated_at": data.get("updated_at"),
+        }
+    except Exception:
+        return {"paused": False, "reason": None, "updated_at": None}
+
+
+def _write_queue_state(root: str, paused: bool, reason: str | None = None) -> dict:
+    state = {
+        "paused": bool(paused),
+        "reason": scrub_secrets(reason)[:500] if reason else None,
+        "updated_at": time.time(),
+    }
+    tmp = _queue_state_path(root) + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(state, f, indent=2)
+    os.replace(tmp, _queue_state_path(root))
+    return state
+
+
+def _count_jobs(root: str) -> dict[str, int]:
+    counts = {s: 0 for s in JOB_STATUSES}
+    if not os.path.isdir(root):
+        return counts
+    for jid in os.listdir(root):
+        p = os.path.join(root, jid, "job.json")
+        if JOB_ID_RE.match(jid) and os.path.isfile(p):
+            try:
+                st = _read_job(os.path.join(root, jid)).get("status")
+                if st in counts:
+                    counts[st] += 1
+            except Exception:
+                pass
+    return counts
+
+
 def _public(job: dict) -> dict:
     jid = job["job_id"]
     d = os.path.join(jobs_dir(), jid)
     out = {k: job.get(k) for k in ("job_id", "status", "provider", "model", "iters", "input_mode",
-                                   "iteration", "stage", "error", "created_at", "started_at", "finished_at")}
+                                   "iteration", "stage", "error", "status_note", "base_url",
+                                   "created_at", "started_at", "finished_at")}
     metrics = None
     mp = os.path.join(d, "out", "metrics.json")
     if os.path.exists(mp):
@@ -220,10 +356,22 @@ def _make_logger(job_id: str, d: str):
     return log
 
 
-def _run_job(job_id: str, image_path: str, opts: GenOptions, d: str) -> None:
+def _is_rate_limit_exception(exc: BaseException) -> bool:
+    if isinstance(exc, (RateLimitError, CLIRateLimitError)):
+        return True
+    return is_rate_limit_text(f"{type(exc).__name__}: {exc}")
+
+
+def _run_job(
+    job_id: str,
+    image_path: str,
+    opts: GenOptions,
+    d: str,
+    *,
+    on_rate_limit=None,
+) -> None:
     t0 = time.time()
     log = _make_logger(job_id, d)
-    _update_job(d, status="running", started_at=t0, stage="starting")
     log(f"START job={job_id} provider={opts.provider} model={opts.model} iters={opts.iters} "
         f"input_mode={opts.input_mode} effort={opts.effort or 'default'}")
 
@@ -241,36 +389,182 @@ def _run_job(job_id: str, image_path: str, opts: GenOptions, d: str) -> None:
         log(f"DONE job={job_id} status=completed elapsed={round(time.time() - t0, 1)}s "
             f"final_iteration={(m or {}).get('final_iteration')} faces={g.get('faces')} "
             f"watertight={g.get('watertight')} glb_bytes={g.get('glb_bytes')}")
-        _update_job(d, status="completed", stage="completed", finished_at=time.time())
+        _update_job(d, status="completed", stage="completed", status_note=None, finished_at=time.time())
     except Exception as e:  # noqa: BLE001
+        if _auto_pause_enabled() and _is_rate_limit_exception(e):
+            note = scrub_secrets(f"Auto-paused on rate limit: {type(e).__name__}: {e}")[:1000]
+            log("RATE_LIMIT: " + note)
+            log(f"DONE job={job_id} status=paused elapsed={round(time.time() - t0, 1)}s reason=rate_limit")
+            _update_job(d, status="paused", stage="paused", error=None, status_note=note, finished_at=None)
+            if on_rate_limit:
+                on_rate_limit(job_id, f"auto-paused: rate limit on job {job_id[:8]}")
+            return
         log("FAILED: " + traceback.format_exc().rstrip())
         log(f"DONE job={job_id} status=failed elapsed={round(time.time() - t0, 1)}s")
         _update_job(d, status="failed", stage="failed", finished_at=time.time(),
                     error=scrub_secrets(f"{type(e).__name__}: {e}")[:2000])
 
 
+def _is_provider_available(prov: str, base_url: str | None = None) -> tuple[bool, str]:
+    if prov in PROVIDERS:
+        cls = PROVIDERS[prov]
+        if cls().available:
+            return True, ""
+        return False, f"{cls.env_key} is not set on the server"
+    if prov == "openai-compat":
+        resolved = base_url or os.environ.get("SCULTA_OPENAI_BASE_URL") or os.environ.get("OPENAI_BASE_URL")
+        if resolved:
+            return True, ""
+        return False, "base_url or SCULTA_OPENAI_BASE_URL is not set on the server"
+    if prov == "cli":
+        if available_backends():
+            return True, ""
+        return False, "no supported CLI backend (codex, claude, agent) is installed on PATH"
+    return False, f"unknown provider {prov!r}"
+
+
 def create_app(jobs_root: str | None = None, workers: int | None = None, dashboard: bool = False) -> FastAPI:
     if jobs_root:
         os.environ["SCULTA_GEN_JOBS_DIR"] = jobs_root
-    os.makedirs(jobs_dir(), exist_ok=True)
+    root_dir = os.path.abspath(jobs_dir())
+    os.makedirs(root_dir, exist_ok=True)
     n_workers = max(1, workers or int(os.environ.get("SCULTA_GEN_WORKERS", "2")))
-    pool = ThreadPoolExecutor(max_workers=n_workers)
     dashboard = bool(dashboard)
+
+    cond = threading.Condition()
+    q_state = _read_queue_state(root_dir)
+    pending: list[str] = []
+    shutdown = False
+    worker_threads: list[threading.Thread] = []
+
+    def _queue_snapshot() -> dict:
+        with cond:
+            paused = bool(q_state.get("paused", False))
+            reason = q_state.get("reason")
+            updated_at = q_state.get("updated_at")
+            pending_len = len(pending)
+        counts = _count_jobs(root_dir)
+        return {
+            "paused": paused,
+            "reason": reason,
+            "updated_at": updated_at,
+            "counts": counts,
+            "pending": pending_len,
+            "workers": n_workers,
+        }
+
+    def _publish_queue() -> dict:
+        snap = _queue_snapshot()
+        HUB.publish({"type": "queue_update", "queue": snap})
+        return snap
+
+    def _set_queue_paused(paused: bool, reason: str | None = None) -> dict:
+        nonlocal q_state
+        with cond:
+            q_state = _write_queue_state(root_dir, paused, reason=reason if paused else None)
+            if not paused:
+                cond.notify_all()
+        return _publish_queue()
+
+    def _enqueue(job_id: str) -> None:
+        with cond:
+            if job_id not in pending:
+                pending.append(job_id)
+            cond.notify_all()
+
+    def _remove_pending(job_id: str) -> None:
+        with cond:
+            try:
+                pending.remove(job_id)
+            except ValueError:
+                pass
+
+    def _on_rate_limit(job_id: str, reason: str) -> None:
+        del job_id
+        _set_queue_paused(True, reason=reason)
+
+    def _worker_loop() -> None:
+        while True:
+            with cond:
+                while (q_state.get("paused") or not pending) and not shutdown:
+                    cond.wait(timeout=0.5)
+                if shutdown:
+                    return
+                jid = pending.pop(0)
+                d = os.path.join(root_dir, jid)
+                if not os.path.isfile(os.path.join(d, "job.json")):
+                    continue
+                try:
+                    job = _read_job(d)
+                except Exception:
+                    continue
+                if job.get("status") != "queued":
+                    continue
+                req = _read_request(d)
+                img_path, opts = _request_to_options(d, req) if req else (None, None)
+                if not img_path or not opts:
+                    _update_job(d, status="failed", stage="failed", finished_at=time.time(),
+                                error="missing request.json or input image")
+                    continue
+                _update_job(d, status="running", started_at=time.time(), stage="starting", status_note=None)
+            _publish_queue()
+            try:
+                try:
+                    _run_job(jid, img_path, opts, d, on_rate_limit=_on_rate_limit)
+                except TypeError as _te:
+                    if "on_rate_limit" not in str(_te):
+                        raise
+                    _run_job(jid, img_path, opts, d)
+            finally:
+                _publish_queue()
+
     app = FastAPI(title="sculta-gen", version=__version__)
 
     @app.on_event("startup")
-    def _recover():
-        # jobs interrupted by a restart are marked failed
-        root = jobs_dir()
-        for jid in os.listdir(root):
-            d = os.path.join(root, jid)
-            if JOB_ID_RE.match(jid) and os.path.exists(os.path.join(d, "job.json")):
+    def _startup():
+        # Restore paused jobs, re-enqueue queued jobs (with request.json), mark interrupted running jobs failed.
+        to_enqueue: list[tuple[float, str]] = []
+        if os.path.isdir(root_dir):
+            for jid in os.listdir(root_dir):
+                d = os.path.join(root_dir, jid)
+                if not (JOB_ID_RE.match(jid) and os.path.exists(os.path.join(d, "job.json"))):
+                    continue
                 try:
                     job = _read_job(d)
-                    if job.get("status") in ("queued", "running"):
+                    st = job.get("status")
+                    if st == "running":
                         _update_job(d, status="failed", error="interrupted by server restart")
+                    elif st == "queued":
+                        req = _read_request(d)
+                        img_path, _opts = _request_to_options(d, req) if req else (None, None)
+                        if img_path and _opts:
+                            to_enqueue.append((float(job.get("created_at") or 0), jid))
+                        else:
+                            _update_job(d, status="failed", error="interrupted by server restart")
+                    # "paused" stays "paused" untouched
                 except Exception:
                     pass
+        to_enqueue.sort(key=lambda item: item[0])
+        with cond:
+            for _ts, jid in to_enqueue:
+                if jid not in pending:
+                    pending.append(jid)
+        for i in range(n_workers):
+            t = threading.Thread(target=_worker_loop, name=f"sculta-worker-{i}", daemon=True)
+            worker_threads.append(t)
+            t.start()
+        with cond:
+            cond.notify_all()
+
+    @app.on_event("shutdown")
+    def _shutdown():
+        nonlocal shutdown
+        with cond:
+            shutdown = True
+            cond.notify_all()
+        for t in worker_threads:
+            t.join(timeout=1.0)
+        worker_threads.clear()
 
     @app.get("/health")
     def health():
@@ -283,9 +577,104 @@ def create_app(jobs_root: str | None = None, workers: int | None = None, dashboa
         bv = blender_version(bb) if bb else None
         info.update({"blender_available": bool(bb and bv), "blender_version": bv,
                      "blender_concurrency": blender_concurrency(), "blender_threads": blender_threads()})
-        return {"status": "ok", **info, "providers": list(PROVIDERS),
-                "providers_configured": configured_providers(), "jobs_dir": jobs_dir(),
-                "dashboard": dashboard, "version": __version__, "workers": n_workers}
+        cfg = configured_providers()
+        cli_avail = available_backends()
+        if cli_avail:
+            cfg["cli"] = True
+        if os.environ.get("SCULTA_OPENAI_BASE_URL") or os.environ.get("OPENAI_BASE_URL"):
+            cfg["openai-compat"] = True
+        q_snap = _queue_snapshot()
+        out = {
+            "status": "ok",
+            **info,
+            "providers": list(PROVIDERS),
+            "extra_providers": list(EXTRA_PROVIDERS),
+            "providers_configured": cfg,
+            "jobs_dir": root_dir,
+            "dashboard": dashboard,
+            "version": __version__,
+            "workers": n_workers,
+            "queue_paused": q_snap["paused"],
+            "queue_counts": q_snap["counts"],
+        }
+        if cli_avail:
+            out["cli_available"] = True
+            out["cli_backends"] = cli_avail
+        return out
+
+    # ---------------- Queue & pool control ----------------
+    @app.get("/queue")
+    def get_queue():
+        return _queue_snapshot()
+
+    @app.post("/queue/pause")
+    def pause_queue(payload: dict | None = Body(default=None), reason: str = ""):
+        body_reason = ""
+        if isinstance(payload, dict) and payload.get("reason"):
+            body_reason = str(payload.get("reason"))
+        return _set_queue_paused(True, reason=(reason or body_reason or "paused by user"))
+
+    @app.post("/queue/resume")
+    def resume_queue():
+        # Also ensure any queued jobs on disk with valid request.json are in pending (idempotent safety)
+        to_add: list[tuple[float, str]] = []
+        if os.path.isdir(root_dir):
+            for jid in os.listdir(root_dir):
+                d = os.path.join(root_dir, jid)
+                if JOB_ID_RE.match(jid) and os.path.isfile(os.path.join(d, "job.json")):
+                    try:
+                        j = _read_job(d)
+                        if j.get("status") == "queued" and _read_request(d):
+                            to_add.append((float(j.get("created_at") or 0), jid))
+                    except Exception:
+                        pass
+        to_add.sort(key=lambda x: x[0])
+        with cond:
+            for _ts, jid in to_add:
+                if jid not in pending:
+                    pending.append(jid)
+        return _set_queue_paused(False, reason=None)
+
+    @app.post("/jobs/resume-all")
+    def resume_all_jobs():
+        found: list[tuple[float, str, str]] = []
+        for jid in os.listdir(root_dir):
+            d = os.path.join(root_dir, jid)
+            if JOB_ID_RE.match(jid) and os.path.isfile(os.path.join(d, "job.json")):
+                try:
+                    j = _read_job(d)
+                    if j.get("status") == "paused":
+                        req = _read_request(d)
+                        img_path, _opts = _request_to_options(d, req) if req else (None, None)
+                        if img_path and _opts:
+                            found.append((float(j.get("created_at") or 0), jid, d))
+                except Exception:
+                    pass
+        found.sort(key=lambda x: x[0])
+        resumed: list[str] = []
+        for _ts, jid, d in found:
+            _update_job(d, status="queued", stage="queued", status_note=None)
+            _make_logger(jid, d)(f"RESUMED job={jid} (via resume-all)")
+            _enqueue(jid)
+            resumed.append(jid)
+        return {"resumed": len(resumed), "job_ids": resumed, "queue": _publish_queue()}
+
+    @app.post("/jobs/pause-all")
+    def pause_all_jobs():
+        paused_ids: list[str] = []
+        for jid in os.listdir(root_dir):
+            d = os.path.join(root_dir, jid)
+            if JOB_ID_RE.match(jid) and os.path.isfile(os.path.join(d, "job.json")):
+                try:
+                    j = _read_job(d)
+                    if j.get("status") == "queued":
+                        _remove_pending(jid)
+                        _update_job(d, status="paused", stage="paused")
+                        _make_logger(jid, d)(f"PAUSED job={jid} (via pause-all)")
+                        paused_ids.append(jid)
+                except Exception:
+                    pass
+        return {"paused": len(paused_ids), "job_ids": paused_ids, "queue": _publish_queue()}
 
     @app.post("/jobs", status_code=202)
     async def create_job(
@@ -302,12 +691,16 @@ def create_app(jobs_root: str | None = None, workers: int | None = None, dashboa
         builder_mode: str = Form("python"),
         postprocess: str = Form("true"),
         lint_profile: str = Form(""),
+        paused: str = Form("false"),
+        base_url: str = Form(""),
     ):
         prov = normalize_provider(provider)
-        if prov not in PROVIDERS:
-            raise HTTPException(status_code=400, detail=f"unknown provider; choose one of {list(PROVIDERS)}")
-        if not PROVIDERS[prov]().available:
-            raise HTTPException(status_code=400, detail=f"{PROVIDERS[prov].env_key} is not set on the server")
+        if prov not in ALL_PROVIDERS:
+            raise HTTPException(status_code=400, detail=f"unknown provider; choose one of {list(ALL_PROVIDERS)}")
+        clean_base_url = _sanitize_base_url(base_url)
+        ok_prov, prov_err = _is_provider_available(prov, clean_base_url)
+        if not ok_prov:
+            raise HTTPException(status_code=400, detail=prov_err)
         if input_mode not in INPUT_MODES:
             raise HTTPException(status_code=400, detail=f"input_mode must be one of {list(INPUT_MODES)}")
         bm = (builder_mode or "python").strip().lower()
@@ -317,6 +710,10 @@ def create_app(jobs_root: str | None = None, workers: int | None = None, dashboa
             pp = parse_bool(postprocess, True)
         except ValueError:
             raise HTTPException(status_code=400, detail="postprocess must be true or false") from None
+        try:
+            start_paused = parse_bool(paused, False)
+        except ValueError:
+            raise HTTPException(status_code=400, detail="paused must be true or false") from None
         lp = (lint_profile or "").strip().lower() or None
         if lp is not None:
             from .sculta_runner import normalize_lint_profile
@@ -336,9 +733,10 @@ def create_app(jobs_root: str | None = None, workers: int | None = None, dashboa
             raise HTTPException(status_code=400, detail="empty image")
 
         job_id = uuid.uuid4().hex
-        d = os.path.join(jobs_dir(), job_id)
+        d = os.path.join(root_dir, job_id)
         os.makedirs(os.path.join(d, "out"))
-        image_path = os.path.join(d, "input" + ext)
+        image_filename = "input" + ext
+        image_path = os.path.join(d, image_filename)
         with open(image_path, "wb") as f:
             f.write(data)
         try:
@@ -349,19 +747,87 @@ def create_app(jobs_root: str | None = None, workers: int | None = None, dashboa
             shutil.rmtree(d, ignore_errors=True)
             raise HTTPException(status_code=400, detail="uploaded file is not a valid image")
 
-        opts = GenOptions(provider=prov, model=model, out_dir=os.path.join(d, "out"), iters=iters,
-                          max_repairs=max(0, max_repairs), prompt=prompt, input_mode=input_mode,
-                          effort=effort or None, max_tokens=max_tokens or None, max_image_size=max_image_size,
-                          builder_mode=bm, postprocess=pp, lint_profile=lp)
-        job = {"job_id": job_id, "status": "queued", "provider": prov, "model": model, "iters": iters,
-               "input_mode": input_mode, "iteration": 0, "stage": "queued", "error": None,
-               "created_at": time.time(), "updated_at": time.time(), "builder_mode": bm, "postprocess": pp}
+        _write_request(d, {
+            "provider": prov,
+            "model": model,
+            "iters": iters,
+            "prompt": prompt,
+            "input_mode": input_mode,
+            "effort": effort or None,
+            "max_tokens": max_tokens or None,
+            "max_repairs": max(0, max_repairs),
+            "max_image_size": max_image_size,
+            "builder_mode": bm,
+            "postprocess": pp,
+            "lint_profile": lp,
+            "base_url": clean_base_url,
+            "image_filename": image_filename,
+        })
+
+        initial_status = "paused" if start_paused else "queued"
+        job = {
+            "job_id": job_id,
+            "status": initial_status,
+            "provider": prov,
+            "model": model,
+            "iters": iters,
+            "input_mode": input_mode,
+            "iteration": 0,
+            "stage": initial_status,
+            "error": None,
+            "status_note": None,
+            "base_url": clean_base_url,
+            "created_at": time.time(),
+            "updated_at": time.time(),
+            "builder_mode": bm,
+            "postprocess": pp,
+        }
         _write_job(d, job)
-        _make_logger(job_id, d)(f"QUEUED job={job_id} provider={prov} model={model} iters={iters} "
-                               f"input_mode={input_mode} effort={effort or 'default'} postprocess={pp}")
-        pool.submit(_run_job, job_id, image_path, opts, d)
+        if start_paused:
+            _make_logger(job_id, d)(
+                f"PAUSED (pool) job={job_id} provider={prov} model={model} iters={iters} "
+                f"input_mode={input_mode} effort={effort or 'default'} postprocess={pp}"
+            )
+        else:
+            _make_logger(job_id, d)(
+                f"QUEUED job={job_id} provider={prov} model={model} iters={iters} "
+                f"input_mode={input_mode} effort={effort or 'default'} postprocess={pp}"
+            )
+            _enqueue(job_id)
+        _publish_queue()
         return JSONResponse(status_code=202, content={**_public(job), "status_url": f"/jobs/{job_id}"})
 
+    @app.post("/jobs/{job_id}/pause")
+    def pause_job(job_id: str):
+        d = _job_dir(job_id)
+        job = _read_job(d)
+        st = job.get("status")
+        if st == "paused":
+            return _public(job)
+        if st != "queued":
+            raise HTTPException(status_code=409, detail=f"cannot pause job in status {st!r}")
+        _remove_pending(job_id)
+        updated = _update_job(d, status="paused", stage="paused")
+        _make_logger(job_id, d)(f"PAUSED job={job_id}")
+        _publish_queue()
+        return _public(updated)
+
+    @app.post("/jobs/{job_id}/resume")
+    def resume_job(job_id: str):
+        d = _job_dir(job_id)
+        job = _read_job(d)
+        st = job.get("status")
+        if st != "paused":
+            raise HTTPException(status_code=409, detail=f"cannot resume job in status {st!r}")
+        req = _read_request(d)
+        img_path, _opts = _request_to_options(d, req) if req else (None, None)
+        if not img_path or not _opts:
+            raise HTTPException(status_code=409, detail="job is missing request.json or input image")
+        updated = _update_job(d, status="queued", stage="queued", status_note=None)
+        _make_logger(job_id, d)(f"RESUMED job={job_id}")
+        _enqueue(job_id)
+        _publish_queue()
+        return _public(updated)
 
     @app.websocket("/ws")
     async def ws_events(websocket: WebSocket, job_id: str | None = None):
@@ -369,12 +835,12 @@ def create_app(jobs_root: str | None = None, workers: int | None = None, dashboa
         loop = asyncio.get_running_loop()
         q = HUB.subscribe(loop, job_id or None)
         try:
-            await websocket.send_json({"type": "hello", "version": __version__})
+            await websocket.send_json({"type": "hello", "version": __version__, "queue": _queue_snapshot()})
             while True:
                 getter = asyncio.ensure_future(q.get())
                 receiver = asyncio.ensure_future(websocket.receive())
-                done, pending = await asyncio.wait({getter, receiver}, return_when=asyncio.FIRST_COMPLETED)
-                for p in pending:
+                done, pending_tasks = await asyncio.wait({getter, receiver}, return_when=asyncio.FIRST_COMPLETED)
+                for p in pending_tasks:
                     p.cancel()
                 if receiver in done:
                     msg = receiver.result()
@@ -546,13 +1012,12 @@ def create_app(jobs_root: str | None = None, workers: int | None = None, dashboa
 
     @app.get("/jobs")
     def list_jobs(limit: int = 50):
-        root = jobs_dir()
         jobs = []
-        for jid in os.listdir(root):
-            p = os.path.join(root, jid, "job.json")
+        for jid in os.listdir(root_dir):
+            p = os.path.join(root_dir, jid, "job.json")
             if JOB_ID_RE.match(jid) and os.path.exists(p):
                 try:
-                    jobs.append(_read_job(os.path.join(root, jid)))
+                    jobs.append(_read_job(os.path.join(root_dir, jid)))
                 except Exception:
                     pass
         jobs.sort(key=lambda j: j.get("created_at", 0), reverse=True)

@@ -15,6 +15,14 @@ class ProviderError(RuntimeError):
     """Raised when a provider call fails (after retries)."""
 
 
+class RateLimitError(ProviderError):
+    """Raised when a provider returns HTTP 429 or reports quota/rate-limit exhaustion."""
+
+    def __init__(self, message: str, retry_after: float | None = None):
+        super().__init__(message)
+        self.retry_after = retry_after
+
+
 @dataclass
 class ProviderResult:
     text: str
@@ -177,6 +185,15 @@ class BaseProvider:
                             if r.status_code in self.retry_statuses and attempt < self.max_attempts:
                                 time.sleep(min(60, 10 * attempt))
                                 continue
+                            if r.status_code == 429:
+                                ra = None
+                                ra_hdr = r.headers.get("retry-after")
+                                if ra_hdr:
+                                    try:
+                                        ra = float(ra_hdr)
+                                    except ValueError:
+                                        ra = None
+                                raise RateLimitError(f"{self.name}: {last_err}", retry_after=ra)
                             raise ProviderError(f"{self.name}: {last_err}")
                         hb = _Heartbeat(on_progress, float(self.heartbeat_s))
                         hb.start()

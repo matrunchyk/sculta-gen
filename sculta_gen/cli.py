@@ -1,4 +1,4 @@
-"""sculta-gen command-line entrypoint (CLI generation + --serve)."""
+"""sculta-gen command-line entrypoint (CLI generation, --serve, and bridge)."""
 from __future__ import annotations
 
 import argparse
@@ -38,14 +38,37 @@ def parse_exports(values: list[str] | None) -> list[str]:
     return out
 
 
+def build_bridge_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        prog="sculta-gen bridge",
+        description="Run a local OpenAI-compatible HTTP bridge backed by installed CLI subscriptions "
+                    "(codex, claude, agent) so Dockerized sculta-gen can run without API keys.",
+    )
+    p.add_argument("--host", default="127.0.0.1", help="bridge bind host (default 127.0.0.1)")
+    p.add_argument("--port", type=int, default=8765, help="bridge bind port (default 8765)")
+    p.add_argument("--token", default=None,
+                   help="optional bearer token (else $SCULTA_BRIDGE_TOKEN; default none)")
+    p.add_argument("--default-backend", choices=["codex", "claude", "agent"], default="codex",
+                   help="default CLI backend when model omits prefix (default codex)")
+    p.add_argument("--concurrency", type=int, default=1,
+                   help="max concurrent CLI calls (default 1)")
+    p.add_argument("--timeout", type=float, default=1800.0,
+                   help="per-request CLI timeout in seconds (default 1800)")
+    return p
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="sculta-gen",
         description="Generate a 3D .glb model (via a .sculta script written by an LLM) from one image "
-                    "(single 3D view or multi-view collage). Use --serve to run the HTTP API.")
+                    "(single 3D view or multi-view collage). Use --serve to run the HTTP API, or "
+                    "'sculta-gen bridge' to expose local CLI subscriptions over HTTP.")
     p.add_argument("image", nargs="?", help="input image (PNG/JPG/WebP)")
-    p.add_argument("--provider", choices=["openai", "anthropic", "gemini"], help="LLM provider")
-    p.add_argument("--model", help="model name, e.g. gpt-6-luna, claude-opus-5-6, gemini-4-neon")
+    p.add_argument("--provider", choices=["openai", "anthropic", "gemini", "openai-compat", "cli"],
+                   help="LLM provider")
+    p.add_argument("--model", help="model name, e.g. gpt-6-luna, claude-opus-5-6, gemini-4-neon, codex")
+    p.add_argument("--base-url", default=None,
+                   help="OpenAI-compatible base URL (for --provider openai-compat, e.g. http://host.docker.internal:8765/v1)")
     p.add_argument("--out", default=None, help="output directory (default: ./sculta_gen_out/<image-stem>)")
     p.add_argument("--iters", type=int, default=3, help="generation iterations (default 3)")
     p.add_argument("--max-repairs", type=int, default=3, help="syntax auto-repair attempts per iteration (default 3)")
@@ -86,8 +109,36 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
+def _run_bridge(argv: list[str]) -> int:
+    args = build_bridge_parser().parse_args(argv)
+    import uvicorn
+    from .bridge import create_bridge_app
+    from .cli_backends import detect_backends
+
+    backends = detect_backends()
+    avail = [b for b, info in backends.items() if info["available"]]
+    print(
+        f"sculta-gen bridge v{__version__} listening on http://{args.host}:{args.port} "
+        f"(default={args.default_backend}, available={avail or ['none']}, "
+        f"concurrency={max(1, args.concurrency)}, auth={'on' if (args.token or os.environ.get('SCULTA_BRIDGE_TOKEN')) else 'off'})",
+        flush=True,
+    )
+    app = create_bridge_app(
+        default_backend=args.default_backend,
+        token=args.token,
+        concurrency=args.concurrency,
+        timeout=args.timeout,
+    )
+    uvicorn.run(app, host=args.host, port=args.port, log_level="info")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    if raw_argv and raw_argv[0] == "bridge":
+        return _run_bridge(raw_argv[1:])
+
+    args = build_parser().parse_args(raw_argv)
     if args.sculta_bin:
         os.environ["SCULTA_BIN"] = args.sculta_bin
 
@@ -122,7 +173,8 @@ def main(argv: list[str] | None = None) -> int:
                       max_image_size=args.max_image_size, sculta_bin=args.sculta_bin,
                       builder_mode="sculta" if args.raw_sculta else args.builder_mode,
                       build_timeout=args.build_timeout, postprocess=not args.no_postprocess,
-                      blender_bin=args.blender_bin, lint_profile=args.lint_profile)
+                      blender_bin=args.blender_bin, lint_profile=args.lint_profile,
+                      base_url=args.base_url)
     try:
         from .server import scrub_secrets
         m = generate_model(args.image, opts, log=lambda s: print("  " + scrub_secrets(s), flush=True))

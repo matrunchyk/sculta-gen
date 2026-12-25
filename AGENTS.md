@@ -3,7 +3,10 @@
 This file guides coding agents working on `sculta-gen` (image-to-3D `.glb` generator using parametric Python -> `sculta` -> headless Blender post-processing -> Three.js game-ready rigging).
 
 ## Architecture Overview
-- `sculta_gen/cli.py` — CLI entry point (`sculta-gen`), supports single-run generation and `--serve` (`--dashboard` optional).
+- `sculta_gen/cli.py` — CLI entry point (`sculta-gen`), supports single-run generation, `--serve` (`--dashboard` optional), `--base-url`, `--provider openai-compat|cli`, and `sculta-gen bridge`.
+- `sculta_gen/cli_backends.py` — shared headless CLI subscription runner (`codex` primary, `claude`, `agent`), multimodal data-URL temp-dir unpacking (cleaned up in `finally`), streaming deltas, and `CLIRateLimitError` detection with `retry_after` parsing.
+- `sculta_gen/bridge.py` — local OpenAI-compatible HTTP bridge (`GET /health`, `GET /v1/models`, `POST /v1/chat/completions` SSE + non-streaming + HTTP 429 `Retry-After` + optional Bearer token).
+- `sculta_gen/providers/cli_provider.py` — native `--provider cli` wrapper around `cli_backends.py` (no HTTP hop).
 - `sculta_gen/pipeline.py` — multi-iteration VLM generation & refinement loop (parametric Python builder -> `sculta` compile -> connectivity check + `sculta lint --scene --json --profile visual` -> Blender post-process & Cycles CPU studio render -> Three.js rig extraction). Lint findings (`PART_INTERSECTION`, `SELF_INTERSECTION`, `THIN_WALL`, `FLOATING_SHELL`) are saved per iteration (`iterations/vN_lint.json`, `iterations/vN/lint.json`) and for the final model (`lint.json`), and fed into refinement prompts together with the connectivity report; lint never replaces `connectivity.py`.
 - `sculta_gen/builder.py` + `sculta_gen/assets/sculta_dsl.py` — parametric Python (`build.py`) generator and sandboxed subprocess runner (`python -I`, stripped env with **zero** host secrets, timeout, 4 MB output cap). Falls back automatically if a model returns raw `.sculta`.
 - `sculta_gen/sculta_runner.py` — invokes the Rust `sculta` binary (`eval --scene --json`) and fallback software renderer (2x supersampling when the camera size stays within sculta's 2048 px limit, optional `--smooth`; `render_preview()` supports `--aa`, `--view` and `--mode`). Also `run_lint()` (`sculta lint --scene --json --profile <profile>`, default `visual` for props/assets, override with `profile=`, `--lint-profile` or `SCULTA_LINT_PROFILE`; falls back to plain lint on binaries without `--profile`; retries `--no-strict` for self-intersections, degrades to `available: false`), `export_model()` (STL/STEP/3MF/USDZ/OBJ via `sculta eval --scene --out`), `draw_blueprint()` (`sculta draw --scene --callouts`) and the `convert --repair` fallback after `--no-strict`.
@@ -45,3 +48,9 @@ docker run --rm -p 8000:8000 \
 - Every push to `main` runs `.github/workflows/release.yml`. If a releasable commit exists since the latest `v*.*.*` tag, it runs `pytest`, bumps `pyproject.toml` and `sculta_gen/__init__.py`, prepends notes to `RELEASE_NOTES.md`, commits `chore(release): vX.Y.Z [skip release]`, tags, builds native `linux/amd64` + `linux/arm64` Docker images with container smoke tests, pushes the unified multi-arch manifest to Docker Hub, and creates the GitHub Release. **Do not bump versions or tag by hand.**
 - To land changes on `main` without a release (docs, CI tweaks, work in progress), put `[skip release]`, `[no-release]` or `[norelease]` in the HEAD commit message. The check is case-insensitive and also skips commits starting with `chore(release):`.
 - Before pushing, verify `git status` and `git diff` contain zero secrets, `.env` files, build logs, or generated artifacts.
+
+
+## Persistent Pool & Rate-Limit Safety
+- `server.py` persists non-secret `request.json` per job (NEVER write API keys, tokens, or auth headers) and `<jobs_dir>/queue_state.json` for global queue pause.
+- On restart: `paused` stays `paused`, `queued` (with valid `request.json`) re-enqueues in FIFO creation order, interrupted `running` is marked `failed`.
+- `SCULTA_AUTO_PAUSE_ON_RATE_LIMIT` (default `true`) pauses the global queue and moves a rate-limited job back to `paused` with `status_note`.

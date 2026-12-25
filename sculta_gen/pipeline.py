@@ -47,6 +47,7 @@ class GenOptions:
     blender_bin: str | None = None
     blender_timeout: float = BLENDER_TIMEOUT_S
     lint_profile: str | None = None  # sculta lint --profile; None -> $SCULTA_LINT_PROFILE or "visual"
+    base_url: str | None = None  # optional OpenAI-compatible base URL (e.g. local bridge)
     extra: dict = field(default_factory=dict)
 
 
@@ -592,7 +593,8 @@ def generate_model(image_path: str, opts: GenOptions,
         raise GenerationError(str(e)) from None
     build_timeout = float(opts.build_timeout or DEFAULT_TIMEOUT_S)
     provider_name = normalize_provider(opts.provider)
-    provider = get_provider(provider_name)
+    prov_kwargs = {"base_url": opts.base_url} if opts.base_url else {}
+    provider = get_provider(provider_name, **prov_kwargs)
     runner = ScultaRunner(opts.sculta_bin)
     cheat = cheat_sheet()
 
