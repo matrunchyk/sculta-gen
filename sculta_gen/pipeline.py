@@ -577,6 +577,90 @@ def _lint_unavailable_safe() -> dict:
             "summary": "Lint: unavailable", "error": "no lint result"}
 
 
+# ---------------------------------------------------------------- iteration checkpoints
+CHECKPOINT_FILE = "checkpoint.json"
+CHECKPOINT_VERSION = 1
+
+
+def _nonempty(path: str | None) -> bool:
+    try:
+        return bool(path) and os.path.isfile(path) and os.path.getsize(path) > 0
+    except OSError:
+        return False
+
+
+def _read_json(path: str):
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+def _write_json_atomic(path: str, data) -> None:
+    tmp = f"{path}.tmp.{os.getpid()}"
+    with open(tmp, "w") as f:
+        json.dump(data, f, indent=2)
+    os.replace(tmp, path)
+
+
+def _legacy_iteration_entry(itdir: str, it: int) -> dict | None:
+    """Rebuild a checkpoint entry for iteration `it` from files written by v0.12.3 and earlier."""
+    sculta = os.path.join(itdir, f"v{it}.sculta")
+    glb = os.path.join(itdir, f"v{it}.glb")
+    sheet = os.path.join(itdir, f"v{it}_sheet.png")
+    if not (_nonempty(sculta) and _nonempty(glb) and _nonempty(sheet)):
+        return None
+    ev = _read_json(os.path.join(itdir, f"v{it}_eval.json"))
+    ev = ev if isinstance(ev, dict) else {}
+    repairs = ev.get("repairs")
+    if not isinstance(repairs, int):
+        repairs = 0
+        while os.path.exists(os.path.join(itdir, f"v{it}_repair{repairs + 1}_response.txt")):
+            repairs += 1
+    build = os.path.join(itdir, f"v{it}_repair{repairs}_build.py" if repairs else f"v{it}_build.py")
+    if not _nonempty(build):
+        build = os.path.join(itdir, f"v{it}_build.py")
+    mode = ev.get("builder") if ev.get("builder") in ("python", "sculta") else None
+    if mode is None or (mode == "python" and not _nonempty(build)):
+        mode = "python" if _nonempty(build) else "sculta"
+    post = os.path.join(itdir, f"v{it}_post.glb")
+    post_ok = _nonempty(post)
+    pp = ev.get("postprocess") if isinstance(ev.get("postprocess"), dict) else None
+    resp = os.path.join(itdir, f"v{it}_repair{repairs}_response.txt" if repairs else f"v{it}_response.txt")
+    if not os.path.exists(resp):
+        resp = os.path.join(itdir, f"v{it}_response.txt")
+    lint = _read_json(os.path.join(itdir, f"v{it}_lint.json"))
+    return {
+        "iteration": it, "mode": mode, "builder": mode, "repairs": repairs, "compiled": True,
+        "rendered": True, "analyzed": bool(ev),
+        # Blender ran for this iteration if its GLB exists, or eval.json says it was attempted (and failed).
+        "postprocessed": post_ok or pp is not None,
+        "postprocess_stats": pp,
+        "connectivity": ev.get("connectivity"),
+        "lint": lint if isinstance(lint, dict) else None,
+        "hero_rendered": bool(ev.get("hero_rendered", _nonempty(os.path.join(itdir, f"v{it}_hero.png")))),
+        "sheet_rendered": bool(ev.get("sheet_rendered", True)),
+        "src_file": os.path.basename(build) if mode == "python" else f"v{it}.sculta",
+        "sculta_file": f"v{it}.sculta", "glb_file": f"v{it}.glb",
+        "post_glb_file": f"v{it}_post.glb" if post_ok else None,
+        "hero_file": f"v{it}_hero.png", "sheet_file": f"v{it}_sheet.png",
+        "response_file": os.path.basename(resp),
+        "legacy": True,
+    }
+
+
+def _checkpoint_entry_valid(itdir: str, it: int, e) -> bool:
+    if not isinstance(e, dict) or e.get("iteration") != it or not e.get("compiled"):
+        return False
+    for key in ("sculta_file", "glb_file", "sheet_file"):
+        name = e.get(key)
+        if not isinstance(name, str) or os.path.basename(name) != name or not _nonempty(os.path.join(itdir, name)):
+            return False
+    return True
+
+
+
 def generate_model(image_path: str, opts: GenOptions,
                    progress: Callable[[dict], None] | None = None,
                    log: Callable[[str], None] | None = None) -> dict:
@@ -730,84 +814,270 @@ def generate_model(image_path: str, opts: GenOptions,
             return False, "the response did not contain a code block", target, src, info_b
         return True, "", target, src, info_b
 
+    # ---- resume: find iterations already completed on disk (checkpoint.json, or v0.12.3 files) ----
+    ckpt_path = os.path.join(itdir, CHECKPOINT_FILE)
+    ckpt: dict = {"version": CHECKPOINT_VERSION, "iterations": {}}
+    prior_ckpt = _read_json(ckpt_path)
+    prior_metrics = _read_json(metrics_path)
+    ck_iters = prior_ckpt.get("iterations") if isinstance(prior_ckpt, dict) else None
+    ck_iters = ck_iters if isinstance(ck_iters, dict) else {}
+    restored_entries: dict[int, dict] = {}
+    for _it in range(1, opts.iters + 1):
+        _e = ck_iters.get(str(_it))
+        if _checkpoint_entry_valid(itdir, _it, _e):
+            restored_entries[_it] = dict(_e)
+            ckpt["iterations"][str(_it)] = dict(_e)
+            continue
+        _leg = _legacy_iteration_entry(itdir, _it)
+        if _leg:
+            restored_entries[_it] = _leg
+    if restored_entries:
+        src_m = prior_ckpt if isinstance(prior_ckpt, dict) and isinstance(prior_ckpt.get("calls"), list) else prior_metrics
+        if isinstance(src_m, dict):
+            old_calls = src_m.get("calls")
+            if isinstance(old_calls, list):
+                calls[:] = [c for c in old_calls if isinstance(c, dict)]
+            old_usage = src_m.get("usage_total")
+            if isinstance(old_usage, dict) and old_usage:
+                metrics["usage_total"] = dict(old_usage)
+            elif calls:
+                for c in calls:
+                    _add_usage(metrics["usage_total"], c)
+        # keep records of earlier iterations that failed to compile (no artifacts to restore)
+        old_recs = None
+        for src_r in (prior_ckpt, prior_metrics):
+            if isinstance(src_r, dict) and isinstance(src_r.get("metrics_iterations", src_r.get("iterations")), list):
+                old_recs = src_r.get("metrics_iterations", src_r.get("iterations"))
+                break
+        prior_failed_recs = [r for r in (old_recs or []) if isinstance(r, dict) and not r.get("compiled")]
+        log(f"resume: found completed iteration(s) on disk: {sorted(restored_entries)}")
+    else:
+        prior_failed_recs = []
+
+    def save_checkpoint():
+        ckpt["metrics_iterations"] = list(metrics["iterations"])
+        ckpt["calls"] = list(calls)
+        ckpt["usage_total"] = dict(metrics.get("usage_total") or {})
+        try:
+            _write_json_atomic(ckpt_path, ckpt)
+        except OSError as e:
+            log(f"checkpoint: could not write {CHECKPOINT_FILE} ({type(e).__name__}: {e})")
+
+    def entry_path(e: dict, key: str, default: str | None = None) -> str | None:
+        name = e.get(key) or default
+        if not isinstance(name, str) or os.path.basename(name) != name:
+            return None
+        return os.path.join(itdir, name)
+
+    def iteration_done(e: dict) -> bool:
+        if not e.get("analyzed", True):
+            return False
+        if post_active and not e.get("postprocessed"):
+            return False
+        return True
+
+    def set_best_prev(it, spath, glb, model_glb, pp, hero, hero_ok, sheet, sheet_ok, resp, mode, build_py, conn, lint):
+        nonlocal best, prev
+        best = {"iteration": it, "script": spath, "glb": model_glb, "raw_glb": glb,
+                "postprocess": pp, "hero": hero if hero_ok else None,
+                "sheet": sheet if sheet_ok else (hero if hero_ok else None), "response": resp,
+                "mode": mode, "build": build_py, "connectivity": conn, "lint": lint}
+        prev = None
+        if best["sheet"]:
+            if mode == "python" and build_py and os.path.exists(build_py):
+                with open(build_py) as f:
+                    prev_src = f.read()
+            else:
+                with open(spath) as f:
+                    prev_src = f.read()
+            prev = {"src": prev_src, "sheet": best["sheet"], "mode": mode, "connectivity": conn, "lint": lint}
+
+    def restore_completed(it: int, e: dict) -> None:
+        for r_ in prior_failed_recs:
+            if r_.get("iteration") == it and not any(x.get("iteration") == it for x in metrics["iterations"]):
+                metrics["iterations"].append(dict(r_))
+        spath = os.path.join(itdir, f"v{it}.sculta")
+        glb = os.path.join(itdir, f"v{it}.glb")
+        hero = os.path.join(itdir, f"v{it}_hero.png")
+        sheet = os.path.join(itdir, f"v{it}_sheet.png")
+        ev = _read_json(os.path.join(itdir, f"v{it}_eval.json"))
+        ev = ev if isinstance(ev, dict) else {}
+        rec = e.get("rec") if isinstance(e.get("rec"), dict) else None
+        if rec is None:
+            rec = next((dict(r_) for r_ in ((prior_metrics or {}).get("iterations") or [])
+                        if isinstance(r_, dict) and r_.get("iteration") == it and r_.get("compiled")), None) \
+                if isinstance(prior_metrics, dict) else None
+        mode = e.get("mode") if e.get("mode") in ("python", "sculta") else "sculta"
+        repairs = e.get("repairs") if isinstance(e.get("repairs"), int) else 0
+        if rec is None:
+            stats = ev.get("glb") if isinstance(ev.get("glb"), dict) else runner.inspect_glb(glb, spath)
+            conn0 = e.get("connectivity") if isinstance(e.get("connectivity"), dict) else (ev.get("connectivity") or {})
+            pp0 = e.get("postprocess_stats") if isinstance(e.get("postprocess_stats"), dict) else None
+            lb = ev.get("lint") if isinstance(ev.get("lint"), dict) else _lint_brief(e.get("lint"))
+            rec = {"iteration": it, "repairs": repairs, "compiled": True, "builder": mode,
+                   "hero_rendered": bool(e.get("hero_rendered", _nonempty(hero))),
+                   "sheet_rendered": bool(e.get("sheet_rendered", _nonempty(sheet))),
+                   "faces": stats.get("faces"), "parts": stats.get("parts"), "instances": stats.get("instances"),
+                   "watertight": stats.get("watertight"), "glb_bytes": stats.get("glb_bytes"),
+                   "strict": ev.get("strict", True), "warnings": ev.get("warnings") or [],
+                   "postprocess": ({"applied": bool(pp0.get("ok")),
+                                    "postprocess_elapsed_s": pp0.get("postprocess_elapsed_s"),
+                                    "render_elapsed_s": pp0.get("render_elapsed_s"),
+                                    "studio_render": bool(pp0.get("rendered")),
+                                    "error": pp0.get("error")} if pp0 is not None else None),
+                   "connectivity": {"status": conn0.get("status"),
+                                    "connected_components": conn0.get("connected_components"),
+                                    "floating_count": conn0.get("floating_count", 0),
+                                    "floating_parts": [f_.get("name") for f_ in conn0.get("floating_parts") or []]},
+                   "lint": lb, "repair": ev.get("repair")}
+        rec = dict(rec)
+        rec["restored_from_checkpoint"] = True
+        metrics["iterations"].append(rec)
+        conn = e.get("connectivity") if isinstance(e.get("connectivity"), dict) else ev.get("connectivity")
+        lint = e.get("lint") if isinstance(e.get("lint"), dict) else _read_json(os.path.join(itdir, f"v{it}_lint.json"))
+        if not isinstance(lint, dict):
+            lint = _lint_unavailable_safe()
+        pp = e.get("postprocess_stats") if isinstance(e.get("postprocess_stats"), dict) else None
+        post_glb = entry_path(e, "post_glb_file", f"v{it}_post.glb")
+        model_glb = post_glb if (pp and pp.get("ok") and _nonempty(post_glb)) else glb
+        if pp is None and _nonempty(post_glb) and e.get("postprocessed"):
+            pp = {"ok": True}
+            model_glb = post_glb
+        hero_ok = bool(e.get("hero_rendered", True)) and _nonempty(hero)
+        sheet_ok = bool(e.get("sheet_rendered", True)) and _nonempty(sheet)
+        resp = entry_path(e, "response_file", f"v{it}_response.txt")
+        build_py = entry_path(e, "src_file") if mode == "python" else None
+        if mode == "python" and not (build_py and os.path.exists(build_py)):
+            build_py = os.path.join(itdir, f"v{it}_build.py")
+        set_best_prev(it, spath, glb, model_glb, pp, hero, hero_ok, sheet, sheet_ok, resp, mode, build_py, conn, lint)
+        ckpt["iterations"][str(it)] = {k: v for k, v in e.items() if k != "legacy"}
+        ckpt["iterations"][str(it)]["rec"] = {k: v for k, v in rec.items() if k != "restored_from_checkpoint"}
+        save()
+
     try:
         for it in range(1, opts.iters + 1):
-            progress({"iteration": it, "stage": "generating"})
-            if it == 1 or prev is None:
-                system = SYSTEM_PY_BLUEPRINT if builder_mode == "python" else SYSTEM_BLUEPRINT
-                messages = [{"role": "user", "content": [
-                    {"type": "text", "text": prompt_iter1(cheat, opts.input_mode, opts.prompt, builder_mode)},
-                    {"type": "image", "path": ref}]}]
+            saved = restored_entries.get(it)
+            resume_compiled = False
+            if saved is not None and iteration_done(saved):
+                log(f"iter {it}: restored from checkpoint (skipping LLM call)")
+                restore_completed(it, saved)
+                continue
+            if saved is not None:
+                resume_compiled = True
+                if post_active and not saved.get("postprocessed"):
+                    log(f"iter {it}: restored compiled model from checkpoint "
+                        "(skipping LLM call, running Blender post-process)")
+                else:
+                    log(f"iter {it}: restored compiled model from checkpoint (skipping LLM call)")
             else:
-                system = SYSTEM_PY if prev["mode"] == "python" else SYSTEM
-                messages = [{"role": "user", "content": [
-                    {"type": "text", "text": prompt_refine(prev["src"], it, opts.input_mode, opts.prompt,
-                                                           prev["mode"], prev.get("connectivity"),
-                                                           prev.get("lint"))},
-                    {"type": "image", "path": ref},
-                    {"type": "image", "path": prev["sheet"]}]}]
-
-            rec: dict = {"iteration": it, "repairs": 0, "compiled": False}
-            text = call(system, messages, f"v{it}", f"iter {it}")
-            with open(os.path.join(itdir, f"v{it}_response.txt"), "w") as f:
-                f.write(text)
-            spath = os.path.join(itdir, f"v{it}.sculta")
-            glb = os.path.join(itdir, f"v{it}.glb")
-            progress({"iteration": it, "stage": "compiling"})
-            bok, berr, target, src, binfo = author(text, it, f"v{it}", f"iter {it}")
-            mode = binfo["mode"]
-            if bok:
-                ok, err, info = compile_logged(target, glb, f"iter {it}")
-                if ok and target != spath:
-                    shutil.copyfile(target, spath)
-            else:
-                ok, err, info = False, berr, None
-
-            repairs = 0
-            while not ok and repairs < opts.max_repairs:
-                repairs += 1
-                rec["repairs"] = repairs
-                progress({"iteration": it, "stage": f"repairing ({repairs}/{opts.max_repairs})"})
-                log(f"iter {it}: repair attempt {repairs}/{opts.max_repairs}")
-                gen = None
-                if mode == "python" and bok and target and os.path.exists(target):
-                    with open(target) as f:
-                        gen = f.read()
-                rtext = call(SYSTEM_PY if mode == "python" else SYSTEM, [{"role": "user", "content": [
-                    {"type": "text", "text": prompt_repair(src, err, cheat, mode, gen)}]}], f"v{it}_repair{repairs}",
-                    f"iter {it} repair {repairs}")
-                with open(os.path.join(itdir, f"v{it}_repair{repairs}_response.txt"), "w") as f:
-                    f.write(rtext)
-                bok, berr, target, src, binfo = author(rtext, it, f"v{it}_repair{repairs}",
-                                                      f"iter {it} repair {repairs}")
+                progress({"iteration": it, "stage": "generating"})
+                if it == 1 or prev is None:
+                    system = SYSTEM_PY_BLUEPRINT if builder_mode == "python" else SYSTEM_BLUEPRINT
+                    messages = [{"role": "user", "content": [
+                        {"type": "text", "text": prompt_iter1(cheat, opts.input_mode, opts.prompt, builder_mode)},
+                        {"type": "image", "path": ref}]}]
+                else:
+                    system = SYSTEM_PY if prev["mode"] == "python" else SYSTEM
+                    messages = [{"role": "user", "content": [
+                        {"type": "text", "text": prompt_refine(prev["src"], it, opts.input_mode, opts.prompt,
+                                                               prev["mode"], prev.get("connectivity"),
+                                                               prev.get("lint"))},
+                        {"type": "image", "path": ref},
+                        {"type": "image", "path": prev["sheet"]}]}]
+                rec: dict = {"iteration": it, "repairs": 0, "compiled": False}
+                text = call(system, messages, f"v{it}", f"iter {it}")
+                with open(os.path.join(itdir, f"v{it}_response.txt"), "w") as f:
+                    f.write(text)
+                spath = os.path.join(itdir, f"v{it}.sculta")
+                glb = os.path.join(itdir, f"v{it}.glb")
+                progress({"iteration": it, "stage": "compiling"})
+                bok, berr, target, src, binfo = author(text, it, f"v{it}", f"iter {it}")
                 mode = binfo["mode"]
                 if bok:
-                    ok, err, info = compile_logged(target, glb, f"iter {it} repair {repairs}")
-                    if ok:
+                    ok, err, info = compile_logged(target, glb, f"iter {it}")
+                    if ok and target != spath:
                         shutil.copyfile(target, spath)
-                        shutil.copyfile(target, os.path.join(itdir, f"iter_{it:02d}.sculta"))
-                        if mode == "python":
-                            shutil.copyfile(binfo["build_py"], os.path.join(itdir, f"iter_{it:02d}_build.py"))
                 else:
                     ok, err, info = False, berr, None
 
-            rec["compiled"] = ok
-            rec["builder"] = mode
-            if not ok:
-                rec["error"] = err[:2000]
-                metrics["iterations"].append(rec)
-                save()
-                log(f"v{it}: failed to compile after {repairs} repairs")
-                continue
+                repairs = 0
+                while not ok and repairs < opts.max_repairs:
+                    repairs += 1
+                    rec["repairs"] = repairs
+                    progress({"iteration": it, "stage": f"repairing ({repairs}/{opts.max_repairs})"})
+                    log(f"iter {it}: repair attempt {repairs}/{opts.max_repairs}")
+                    gen = None
+                    if mode == "python" and bok and target and os.path.exists(target):
+                        with open(target) as f:
+                            gen = f.read()
+                    rtext = call(SYSTEM_PY if mode == "python" else SYSTEM, [{"role": "user", "content": [
+                        {"type": "text", "text": prompt_repair(src, err, cheat, mode, gen)}]}], f"v{it}_repair{repairs}",
+                        f"iter {it} repair {repairs}")
+                    with open(os.path.join(itdir, f"v{it}_repair{repairs}_response.txt"), "w") as f:
+                        f.write(rtext)
+                    bok, berr, target, src, binfo = author(rtext, it, f"v{it}_repair{repairs}",
+                                                          f"iter {it} repair {repairs}")
+                    mode = binfo["mode"]
+                    if bok:
+                        ok, err, info = compile_logged(target, glb, f"iter {it} repair {repairs}")
+                        if ok:
+                            shutil.copyfile(target, spath)
+                            shutil.copyfile(target, os.path.join(itdir, f"iter_{it:02d}.sculta"))
+                            if mode == "python":
+                                shutil.copyfile(binfo["build_py"], os.path.join(itdir, f"iter_{it:02d}_build.py"))
+                    else:
+                        ok, err, info = False, berr, None
 
-            progress({"iteration": it, "stage": "rendering"})
-            hero = os.path.join(itdir, f"v{it}_hero.png")
-            sheet = os.path.join(itdir, f"v{it}_sheet.png")
-            log(f"iter {it}: rendering hero + 4-view sheet...")
-            t_r = time.time()
-            hero_ok = runner.render_hero(spath, info, hero)
-            sheet_ok = runner.render_sheet(spath, info, sheet)
-            log(f"iter {it}: render done in {round(time.time() - t_r, 2)}s hero={hero_ok} sheet={sheet_ok}")
+                rec["compiled"] = ok
+                rec["builder"] = mode
+                if not ok:
+                    rec["error"] = err[:2000]
+                    metrics["iterations"].append(rec)
+                    save()
+                    log(f"v{it}: failed to compile after {repairs} repairs")
+                    continue
+
+            if resume_compiled:
+                spath = os.path.join(itdir, f"v{it}.sculta")
+                glb = os.path.join(itdir, f"v{it}.glb")
+                ev_prev = _read_json(os.path.join(itdir, f"v{it}_eval.json"))
+                ev_prev = ev_prev if isinstance(ev_prev, dict) else {}
+                repairs = saved.get("repairs") if isinstance(saved.get("repairs"), int) else 0
+                mode = saved.get("mode") if saved.get("mode") in ("python", "sculta") else "sculta"
+                info = {"compiled_with": "--no-strict" if ev_prev.get("strict") is False else None,
+                        "warnings": ev_prev.get("warnings") or [], "repair": ev_prev.get("repair")}
+                binfo = {"mode": mode}
+                if mode == "python":
+                    bp = entry_path(saved, "src_file")
+                    binfo["build_py"] = bp if bp and os.path.exists(bp) else os.path.join(itdir, f"v{it}_build.py")
+                rec = {"iteration": it, "repairs": repairs, "compiled": True, "builder": mode}
+                hero = os.path.join(itdir, f"v{it}_hero.png")
+                sheet = os.path.join(itdir, f"v{it}_sheet.png")
+                hero_ok = bool(saved.get("hero_rendered", True)) and _nonempty(hero)
+                sheet_ok = _nonempty(sheet)
+            if not resume_compiled:
+                progress({"iteration": it, "stage": "rendering"})
+                hero = os.path.join(itdir, f"v{it}_hero.png")
+                sheet = os.path.join(itdir, f"v{it}_sheet.png")
+                log(f"iter {it}: rendering hero + 4-view sheet...")
+                t_r = time.time()
+                hero_ok = runner.render_hero(spath, info, hero)
+                sheet_ok = runner.render_sheet(spath, info, sheet)
+                log(f"iter {it}: render done in {round(time.time() - t_r, 2)}s hero={hero_ok} sheet={sheet_ok}")
+            # checkpoint: compiled + rendered (before Blender), so a crash in Blender can resume here
+            if _nonempty(spath) and _nonempty(glb) and _nonempty(sheet):
+                _bp = binfo.get("build_py") if mode == "python" else None
+                ckpt["iterations"][str(it)] = {
+                    "iteration": it, "mode": mode, "builder": mode, "repairs": repairs, "compiled": True,
+                    "rendered": True, "analyzed": False, "postprocessed": False, "postprocess_stats": None,
+                    "connectivity": None, "lint": None,
+                    "hero_rendered": bool(hero_ok), "sheet_rendered": bool(sheet_ok),
+                    "src_file": os.path.basename(_bp) if _bp else f"v{it}.sculta",
+                    "sculta_file": f"v{it}.sculta", "glb_file": f"v{it}.glb", "post_glb_file": None,
+                    "hero_file": f"v{it}_hero.png", "sheet_file": f"v{it}_sheet.png",
+                    "response_file": f"v{it}_repair{repairs}_response.txt" if repairs else f"v{it}_response.txt",
+                }
+                save_checkpoint()
             # connectivity on the raw sculta GLB: original node names, before bevels
             pp = None
             model_glb = glb
@@ -819,6 +1089,13 @@ def generate_model(image_path: str, opts: GenOptions,
                 if pp.get("ok"):
                     model_glb = post_glb
                     sheet_ok = sheet_ok or bool(pp.get("rendered"))
+                _ce = ckpt["iterations"].get(str(it))
+                if _ce is not None:
+                    _ce["postprocessed"] = True
+                    _ce["postprocess_stats"] = pp
+                    _ce["post_glb_file"] = f"v{it}_post.glb" if (pp.get("ok") and _nonempty(post_glb)) else None
+                    _ce["sheet_rendered"] = bool(sheet_ok)
+                    save_checkpoint()
             stats = runner.inspect_glb(glb, spath)
             try:
                 conn = analyze_glb_connectivity(glb)
@@ -867,19 +1144,26 @@ def generate_model(image_path: str, opts: GenOptions,
             log(f"v{it}: compiled (repairs={repairs}) faces={stats.get('faces')} sheet={sheet_ok}")
             resp = os.path.join(itdir, f"v{it}_repair{repairs}_response.txt" if repairs else f"v{it}_response.txt")
             build_py = binfo.get("build_py") if mode == "python" else None
-            best = {"iteration": it, "script": spath, "glb": model_glb, "raw_glb": glb,
-                    "postprocess": pp, "hero": hero if hero_ok else None,
-                    "sheet": sheet if sheet_ok else (hero if hero_ok else None), "response": resp,
-                    "mode": mode, "build": build_py, "connectivity": conn, "lint": lint}
-            prev = None
-            if best["sheet"]:
-                if mode == "python" and build_py and os.path.exists(build_py):
-                    with open(build_py) as f:
-                        prev_src = f.read()
-                else:
-                    with open(spath) as f:
-                        prev_src = f.read()
-                prev = {"src": prev_src, "sheet": best["sheet"], "mode": mode, "connectivity": conn, "lint": lint}
+            set_best_prev(it, spath, glb, model_glb, pp, hero, hero_ok, sheet, sheet_ok, resp, mode, build_py,
+                          conn, lint)
+            _ce = ckpt["iterations"].get(str(it))
+            if _ce is None:
+                _ce = {"iteration": it, "sculta_file": f"v{it}.sculta", "glb_file": f"v{it}.glb",
+                       "hero_file": f"v{it}_hero.png", "sheet_file": f"v{it}_sheet.png"}
+                ckpt["iterations"][str(it)] = _ce
+            _ce.pop("legacy", None)
+            _ce.update({"mode": mode, "builder": mode, "repairs": repairs, "compiled": True, "rendered": True,
+                        "analyzed": True,
+                        "postprocessed": bool(pp is not None) or not post_active,
+                        "postprocess_stats": pp,
+                        "post_glb_file": f"v{it}_post.glb" if (pp and pp.get("ok") and _nonempty(
+                            os.path.join(itdir, f"v{it}_post.glb"))) else None,
+                        "connectivity": conn, "lint": lint,
+                        "hero_rendered": bool(hero_ok), "sheet_rendered": bool(sheet_ok),
+                        "src_file": os.path.basename(build_py) if build_py else f"v{it}.sculta",
+                        "response_file": os.path.basename(resp),
+                        "rec": dict(rec)})
+            save_checkpoint()
 
         if best is None:
             raise GenerationError("no iteration produced a compilable .sculta model")

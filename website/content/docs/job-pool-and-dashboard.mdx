@@ -35,6 +35,12 @@ You do not need an external batch script to process dozens of images. Upload the
 - API keys, `SCULTA_GEN_AUTH_TOKEN`, `SCULTA_GEN_BRIDGE_TOKEN`, and URL userinfo are **never** written to `request.json`, `job.json`, or `queue_state.json`.
 - When you upgrade or restart the Docker container, `paused` and `queued` jobs reload automatically from disk.
 
+### Per-iteration checkpoints (resume without redoing finished work)
+
+- After every iteration compiles and renders, and again after its Blender post-process, the pipeline writes `out/iterations/checkpoint.json` atomically, together with the LLM call and token usage recorded so far.
+- When a paused, failed, or interrupted job runs again in the same job folder, every iteration that already finished is restored from disk and logged as `iter N: restored from checkpoint (skipping LLM call)`, so the LLM is only called for the remaining iterations. If the job stopped during Blender, the compiled model is reused and only the Blender post-process runs.
+- Job folders written by v0.12.3 and earlier have no `checkpoint.json`; they are picked up from the existing `vN.sculta`, `vN.glb`, and `vN_sheet.png` files instead.
+
 ### Automatic pause on `429` rate limits
 
 With `SCULTA_GEN_AUTO_PAUSE_ON_RATE_LIMIT=true` (the **default**):
