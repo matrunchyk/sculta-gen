@@ -69,6 +69,7 @@
   .pill.wt-no { background: #4a3a17; color: #f2c66b; text-transform: none; }
   .pill.conn-ok { background: #163d2d; color: #6fe0aa; text-transform: none; cursor: default; }
   .pill.conn-warn { background: #4a3a17; color: #f2c66b; text-transform: none; cursor: help; }
+  .dl.export-chips a.chip { border-radius: 999px; font-size: 12px; padding: 4px 10px; }
   .pill.builder { background: #232a38; color: #b8c2d4; text-transform: none; }
 
   /* jobs list */
@@ -270,6 +271,7 @@
       <div class="detail-head">
         <span class="pill" id="dStatus"></span>
         <span class="pill conn-ok" id="dConn" hidden></span>
+        <span class="pill conn-ok" id="dLint" hidden></span>
         <span class="pill builder" id="dBuilder" hidden></span>
         <span class="pill post" id="dPost" hidden></span>
         <h1 id="dModel"></h1>
@@ -847,6 +849,8 @@
       else dl.appendChild(el("span", "na", "↓ " + name));
     });
     renderConnectivity(j);
+    renderLint(j);
+    renderExports(j, id);
     renderMetrics(j);
     if (state.tab === "3d") render3D(j);
     await loadIterations(id, j);
@@ -899,6 +903,39 @@
     wrap.appendChild(sp);
     det.appendChild(wrap);
     box.appendChild(det);
+  }
+  function renderLint(j) {
+    var c = $("dLint");
+    if (!c) return;
+    var lint = j.lint || (j.metrics && j.metrics.lint) || null;
+    if (!lint || !lint.available) { c.hidden = true; c.title = ""; return; }
+    var counts = lint.counts || {};
+    var total = 0; for (var k in counts) total += counts[k] || 0;
+    c.hidden = false;
+    c.className = "pill " + (total ? "conn-warn" : "conn-ok");
+    c.textContent = lint.summary || (total ? ("Lint: " + total + " issues") : "Lint: OK");
+    var iss = Array.isArray(lint.issues) ? lint.issues : [];
+    c.title = iss.length ? iss.map(function (f) { return "\u2022 " + f.code + " " + (f.part || "") + (f.message ? " \u2014 " + f.message : ""); }).join("\n")
+                         : "sculta lint --scene: no findings";
+  }
+  var EXPORT_CHIPS = [["glb", "GLB"], ["stl", "STL"], ["step", "STEP"], ["3mf", "3MF"], ["obj", "OBJ"], ["usdz", "USDZ"], ["svg", "SVG Blueprint"]];
+  function renderExports(j, id) {
+    var dl = $("downloads");
+    var old = document.getElementById("exportChips"); if (old) old.remove();
+    var f = j.files || {};
+    if (j.status !== "completed" || !f["model.sculta"]) return;
+    var row = el("div", "dl export-chips"); row.id = "exportChips";
+    row.style.marginTop = "8px";
+    EXPORT_CHIPS.forEach(function (c) {
+      var a = el("a", "chip", "\u2193 " + c[1]);
+      var jid = encodeURIComponent(id);
+      if (c[0] === "glb") { a.href = f["model.glb"] || ("/jobs/" + jid + "/files/model.glb"); a.setAttribute("download", "model.glb"); }
+      else if (c[0] === "svg") { a.href = "/jobs/" + jid + "/blueprint.svg"; a.target = "_blank"; a.rel = "noopener"; }
+      else { a.href = "/jobs/" + jid + "/export/" + c[0]; a.setAttribute("download", id + "." + c[0]); }
+      a.title = c[0] === "svg" ? "3-view orthographic blueprint (sculta draw --scene --callouts)" : ("Download " + c[1]);
+      row.appendChild(a);
+    });
+    dl.parentNode.insertBefore(row, dl.nextSibling);
   }
   function renderConnectivity(j) {
     var c = $("dConn"), b = $("dBuilder");
@@ -990,10 +1027,12 @@
       import(THREE_CDN + "/examples/jsm/controls/OrbitControls.js"),
       import(THREE_CDN + "/examples/jsm/loaders/GLTFLoader.js"),
       import(THREE_CDN + "/examples/jsm/environments/RoomEnvironment.js").catch(function () { return null; }),
+      import(THREE_CDN + "/examples/jsm/objects/Reflector.js").catch(function () { return null; }),
     ]).then(function (mods) {
       clearTimeout(timer);
       studio.T = mods[0]; studio.OrbitControls = mods[1].OrbitControls; studio.GLTFLoader = mods[2].GLTFLoader;
       studio.RoomEnvironment = mods[3] && mods[3].RoomEnvironment ? mods[3].RoomEnvironment : null;
+      studio.Reflector = mods[4] && mods[4].Reflector ? mods[4].Reflector : null;
       studio.state = "ready"; refreshStudio();
     }).catch(function () { clearTimeout(timer); studio.state = "failed"; refreshStudio(); });
   }
@@ -1078,6 +1117,123 @@
     });
   }
 
+  function disposeFloor() {
+    (studio.floor || []).forEach(function (o) {
+      studio.scene.remove(o);
+      if (o.getRenderTarget) { try { o.getRenderTarget().dispose(); } catch (e) { /* ignore */ } }
+      if (o.geometry) o.geometry.dispose();
+      var ms = Array.isArray(o.material) ? o.material : (o.material ? [o.material] : []);
+      ms.forEach(function (m) { if (m) m.dispose(); });
+    });
+    studio.floor = [];
+    studio.grid = null; studio.shadowPlane = null;
+  }
+
+  // Radial fade: 1 in the middle, 0 at the rim of the plane (vUv distance), so the floor dissolves into the background.
+  var FLOOR_FADE_GLSL = "float floorFade(vec2 uv, float inner, float outer) { return 1.0 - smoothstep(inner, outer, length(uv - 0.5) * 2.0); }\n";
+
+  function fadeMaterial(mat, inner, outer, tint) {
+    mat.transparent = true;
+    var prevFade = mat.onBeforeCompile;
+    mat.onBeforeCompile = function (shader, renderer) {
+      if (prevFade) prevFade(shader, renderer);
+      if (tint) shader.uniforms.uFloorTint = { value: tint };
+      shader.fragmentShader = shader.fragmentShader
+        .replace("#include <common>", "#include <common>\n" + FLOOR_FADE_GLSL + (tint ? "uniform vec3 uFloorTint;\n" : ""))
+        .replace("#include <dithering_fragment>", "#include <dithering_fragment>\n" +
+          (tint ? "gl_FragColor.rgb = mix(gl_FragColor.rgb, uFloorTint, 0.35);\n" : "") +
+          "gl_FragColor.a *= floorFade(vFloorUv, " + inner.toFixed(3) + ", " + outer.toFixed(3) + ");");
+    };
+    mat.customProgramCacheKey = function () { return "floorfade" + inner + "_" + outer + (tint ? "_t" : ""); };
+    return mat;
+  }
+
+  function addFloorUv(geo) {
+    // PlaneGeometry already has uv; keep it under a separate name usable after includes.
+    return geo;
+  }
+
+  function buildStudioFloor(center, minY, footprint, radius) {
+    var T = studio.T;
+    disposeFloor();
+    var gy = minY;
+    var span = Math.max(footprint * 7, radius * 8);
+    var eps = Math.max(radius * 0.0015, 1e-4);
+    var floor = [];
+    var uvVarying = "varying vec2 vFloorUv;\n";
+    function withUv(mat) {
+      var prev = mat.onBeforeCompile;
+      mat.onBeforeCompile = function (shader, renderer) {
+        if (prev) prev(shader, renderer);
+        shader.vertexShader = shader.vertexShader
+          .replace("#include <common>", "#include <common>\n" + uvVarying)
+          .replace("#include <uv_vertex>", "#include <uv_vertex>\nvFloorUv = uv;");
+        shader.fragmentShader = shader.fragmentShader.replace("#include <common>", "#include <common>\n" + uvVarying);
+      };
+      return mat;
+    }
+    // 1) subtle planar reflection (low-res target keeps it soft)
+    if (studio.Reflector) {
+      try {
+        var reflMat = null;
+        var mirror = new studio.Reflector(new T.PlaneGeometry(span, span), {
+          clipBias: 0.003, textureWidth: 512, textureHeight: 512, color: 0x3a404c, multisample: 0 });
+        mirror.rotation.x = -Math.PI / 2;
+        mirror.position.set(center.x, gy, center.z);
+        var rm = mirror.material;
+        rm.transparent = true;
+        rm.depthWrite = false;
+        var prevCompile = rm.onBeforeCompile;
+        rm.onBeforeCompile = function (shader, renderer) {
+          if (prevCompile) prevCompile.call(rm, shader, renderer);
+          shader.vertexShader = shader.vertexShader
+            .replace("#include <common>", "#include <common>\nvarying vec2 vFloorUv;")
+            .replace("gl_Position = projectionMatrix", "vFloorUv = position.xy / " + span.toFixed(4) + " + 0.5;\n\t\t\tgl_Position = projectionMatrix");
+          shader.fragmentShader = shader.fragmentShader
+            .replace("void main()", "varying vec2 vFloorUv;\n" + FLOOR_FADE_GLSL + "void main()")
+            .replace("#include <colorspace_fragment>", "#include <colorspace_fragment>\ngl_FragColor.a *= floorFade(vFloorUv, 0.25, 0.95);");
+        };
+        mirror.renderOrder = -3;
+        studio.scene.add(mirror); floor.push(mirror);
+      } catch (e) { studio.Reflector = null; }
+    }
+    // 2) semi-transparent matte dark charcoal overlay that fades radially into the background
+    var overlayMat = new T.MeshStandardMaterial({ color: 0x1a1d23, roughness: 0.35, metalness: 0.0, opacity: 0.76,
+                                                  transparent: true, depthWrite: false });
+    overlayMat = fadeMaterial(withUv(overlayMat), 0.30, 0.98);
+    var overlay = new T.Mesh(new T.CircleGeometry(span / 2, 96), overlayMat);
+    overlay.rotation.x = -Math.PI / 2;
+    overlay.position.set(center.x, gy + eps, center.z);
+    overlay.renderOrder = -2;
+    studio.scene.add(overlay); floor.push(overlay);
+    // 3) soft contact shadow
+    var shMat = withUv(new T.ShadowMaterial({ opacity: 0.42 }));
+    shMat = fadeMaterial(shMat, 0.35, 0.95);
+    var sp = new T.Mesh(new T.PlaneGeometry(span, span), shMat);
+    sp.rotation.x = -Math.PI / 2; sp.position.set(center.x, gy + eps * 2, center.z); sp.receiveShadow = true;
+    sp.renderOrder = -1;
+    studio.shadowPlane = sp; studio.scene.add(sp); floor.push(sp);
+    // 4) subtle fine grid fading toward the horizon
+    var divisions = 80;
+    var grid = new T.GridHelper(span, divisions, 0x3b465c, 0x262e3d);
+    grid.position.set(center.x, gy + eps * 3, center.z);
+    var gm = grid.material;
+    gm.transparent = true; gm.opacity = 0.28; gm.depthWrite = false;
+    gm.onBeforeCompile = function (shader) {
+      shader.uniforms.uFloorCenter = { value: new T.Vector2(center.x, center.z) };
+      shader.uniforms.uFloorRadius = { value: span / 2 };
+      shader.vertexShader = shader.vertexShader
+        .replace("#include <common>", "#include <common>\nvarying vec3 vGridWorld;")
+        .replace("#include <begin_vertex>", "#include <begin_vertex>\nvGridWorld = (modelMatrix * vec4(position, 1.0)).xyz;");
+      shader.fragmentShader = shader.fragmentShader
+        .replace("#include <common>", "#include <common>\nvarying vec3 vGridWorld;\nuniform vec2 uFloorCenter;\nuniform float uFloorRadius;")
+        .replace("#include <dithering_fragment>", "#include <dithering_fragment>\nfloat gd = length(vGridWorld.xz - uFloorCenter) / uFloorRadius;\ngl_FragColor.a *= 1.0 - smoothstep(0.18, 0.85, gd);");
+    };
+    studio.grid = grid; studio.scene.add(grid); floor.push(grid);
+    if (studio.btnGrid) grid.visible = studio.btnGrid.classList.contains("active");
+    studio.floor = floor;
+  }
+
   function frameModel() {
     var T = studio.T;
     var box = new T.Box3().setFromObject(studio.model);
@@ -1089,18 +1245,8 @@
     var dir = new T.Vector3(1, 0.62, 1.15).normalize();
     studio.home = { pos: center.clone().add(dir.multiplyScalar(dist)), target: center.clone() };
     studio.camera.near = Math.max(dist / 500, 0.001); studio.camera.far = dist * 50; studio.camera.updateProjectionMatrix();
-    // ground grid + shadow catcher at y = 0 (or model bottom if below)
-    if (studio.grid) { studio.scene.remove(studio.grid); }
-    var gy = Math.min(0, box.min.y);
-    var span = Math.max(size.x, size.z, radius) * 6;
-    var grid = new T.GridHelper(span, 40, 0x4a5a7a, 0x2a3448);
-    grid.position.set(center.x, gy, center.z);
-    grid.material.transparent = true; grid.material.opacity = 0.55;
-    studio.grid = grid; studio.scene.add(grid);
-    if (studio.shadowPlane) studio.scene.remove(studio.shadowPlane);
-    var sp = new T.Mesh(new T.PlaneGeometry(span, span), new T.ShadowMaterial({ opacity: 0.35 }));
-    sp.rotation.x = -Math.PI / 2; sp.position.set(center.x, gy - 0.001, center.z); sp.receiveShadow = true;
-    studio.shadowPlane = sp; studio.scene.add(sp);
+    // matte dark reflective studio floor at the model's bottom (minY)
+    buildStudioFloor(center, box.min.y, Math.max(size.x, size.z, radius), radius);
     var kl = studio.keyLight; kl.position.set(center.x + radius * 2, center.y + radius * 3.2, center.z + radius * 2.2); kl.target.position.copy(center); studio.scene.add(kl.target);
     var sc = radius * 2.2; kl.shadow.camera.left = -sc; kl.shadow.camera.right = sc; kl.shadow.camera.top = sc; kl.shadow.camera.bottom = -sc; kl.shadow.camera.far = radius * 12; kl.shadow.camera.updateProjectionMatrix();
     resetCamera();

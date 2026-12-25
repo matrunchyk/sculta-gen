@@ -57,7 +57,13 @@ class ScultaRunner:
     def compile_script(self, path: str, glb: str) -> tuple[bool, str, dict | None]:
         """Compile in strict mode; if the script is valid but only geometry invariants fail
         (e.g. a self-intersecting surface), retry with --no-strict, which exports the GLB and
-        reports those problems as warnings. Syntax/semantic errors still fail."""
+        reports those problems as warnings. Syntax/semantic errors still fail.
+
+        When the relaxed export succeeds, `sculta convert --repair` (topology-preserving mesh
+        healing: vertex welding, degenerate cleanup, hole capping, winding fixes) is tried on the
+        exported GLB. The repaired GLB replaces the relaxed one only if it keeps the same node
+        names and does not make the mesh worse (watertight / boundary / non-manifold edges);
+        otherwise the --no-strict result is kept. info["repair"] records what happened."""
         ok, err, info = self._eval(path, glb, strict=True)
         if not ok and "invariant violation" in err:
             ok2, err2, info2 = self._eval(path, glb, strict=False)
@@ -65,8 +71,69 @@ class ScultaRunner:
                 info2 = dict(info2 or {})
                 info2["strict_error"] = err
                 info2["compiled_with"] = "--no-strict"
+                info2["repair"] = self.repair_glb(glb)
                 return True, "", info2
         return ok, err, info
+
+    def _glb_health(self, glb: str) -> dict | None:
+        try:
+            r = subprocess.run([self.binary, "inspect", "--json", glb], capture_output=True, text=True,
+                               timeout=self.timeout)
+            d = _loads(r.stdout) or {}
+            inv = d.get("invariants") or {}
+            names = sorted(str(p.get("name")) for p in (d.get("parts") or []) if isinstance(p, dict))
+            return {"watertight": inv.get("watertight"), "boundary_edges": inv.get("boundary_edges"),
+                    "non_manifold_edges": inv.get("non_manifold_edges"), "names": names,
+                    "faces": inv.get("faces")}
+        except Exception:  # noqa: BLE001
+            return None
+
+    def repair_glb(self, glb: str) -> dict:
+        """Try `sculta convert --repair` on a GLB in place. Returns a small report dict."""
+        rep: dict = {"attempted": True, "applied": False}
+        if not os.path.exists(glb):
+            rep["reason"] = "glb missing"
+            return rep
+        tmp = glb[:-4] + ".repair.glb" if glb.endswith(".glb") else glb + ".repair.glb"
+        try:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+            r = subprocess.run([self.binary, "convert", "--repair", glb, "-o", tmp], capture_output=True,
+                               text=True, timeout=self.timeout)
+            if r.returncode != 0 or not os.path.exists(tmp) or os.path.getsize(tmp) == 0:
+                rep["reason"] = ("convert --repair failed: " + ((r.stderr or r.stdout).strip()[:300] or
+                                                              f"exit {r.returncode}"))
+                return rep
+            before, after = self._glb_health(glb), self._glb_health(tmp)
+            if before is None or after is None:
+                rep["reason"] = "could not inspect repaired GLB"
+                return rep
+            if before["names"] != after["names"]:
+                rep["reason"] = "repaired GLB changed the node names; kept --no-strict output"
+                return rep
+
+            def score(h):
+                return (0 if h.get("watertight") else 1, h.get("boundary_edges") or 0,
+                        h.get("non_manifold_edges") or 0)
+            if score(after) > score(before):
+                rep["reason"] = "repair made the mesh worse; kept --no-strict output"
+                return rep
+            rep["changed"] = (before.get("faces") != after.get("faces")
+                              or os.path.getsize(tmp) != os.path.getsize(glb))
+            os.replace(tmp, glb)
+            rep["applied"] = True
+            rep["before"] = {k: before[k] for k in ("watertight", "boundary_edges", "non_manifold_edges", "faces")}
+            rep["after"] = {k: after[k] for k in ("watertight", "boundary_edges", "non_manifold_edges", "faces")}
+            return rep
+        except subprocess.TimeoutExpired:
+            rep["reason"] = "convert --repair timed out"
+            return rep
+        except Exception as e:  # noqa: BLE001
+            rep["reason"] = f"{type(e).__name__}: {e}"[:300]
+            return rep
+        finally:
+            if os.path.exists(tmp):
+                os.remove(tmp)
 
     def _eval(self, path: str, glb: str, strict: bool) -> tuple[bool, str, dict | None]:
         if os.path.exists(glb):
@@ -116,18 +183,61 @@ class ScultaRunner:
                c[2] + dist * math.sin(e)]
         return {"eye": eye, "target": c, "up": [0, 0, 1], "width": w, "height": h, "fov_y_degrees": fov}
 
-    def _render(self, script: str, cfg: dict, out: str) -> bool:
+    # Software-preview polish for the sculta fallback renderer (postprocess=false / no Blender).
+    render_aa = True            # 2x supersampling (sculta --aa cannot be combined with --camera, so render 2x and downscale)
+    render_smooth: float | None = None   # --smooth DEG auto-smooth angle
+    render_mode: str | None = None       # shaded|section|wire|scale (only without --camera)
+
+    def _render(self, script: str, cfg: dict, out: str, aa: bool | None = None, smooth: float | None = None,
+                mode: str | None = None) -> bool:
         cf = out[:-4] + "_cam.json" if out.endswith(".png") else out + "_cam.json"
+        aa = self.render_aa if aa is None else aa
+        smooth = self.render_smooth if smooth is None else smooth
+        mode = self.render_mode if mode is None else mode
+        rcfg = dict(cfg)
+        # sculta 0.5.0 limits camera width/height to 1..2048, so supersample only when 2x still fits.
+        if aa and (int(cfg["width"]) * 2 > 2048 or int(cfg["height"]) * 2 > 2048):
+            aa = False
+        if aa:
+            rcfg["width"] = int(cfg["width"]) * 2
+            rcfg["height"] = int(cfg["height"]) * 2
         with open(cf, "w") as f:
-            json.dump(cfg, f)
+            json.dump(rcfg, f)
+        cmd = [self.binary, "render", "--scene", "--no-strict", "--camera", cf]
+        if smooth is not None:
+            cmd += ["--smooth", str(smooth)]
+        cmd += ["--out", out, script]
         try:
-            r = subprocess.run([self.binary, "render", "--scene", "--no-strict", "--camera", cf, "--out", out, script],
-                               capture_output=True, text=True, timeout=self.timeout)
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=self.timeout)
         except subprocess.TimeoutExpired:
             return False
         finally:
             if os.path.exists(cf):
                 os.remove(cf)
+        ok = r.returncode == 0 and os.path.exists(out)
+        if ok and aa:
+            try:
+                im = Image.open(out).convert("RGB")
+                im.resize((int(cfg["width"]), int(cfg["height"])), Image.LANCZOS).save(out)
+            except Exception:  # noqa: BLE001
+                pass
+        return ok
+
+    def render_preview(self, script: str, out: str, view: str = "quad", size: int = 512, aa: bool = True,
+                       smooth: float | None = None, mode: str | None = None) -> bool:
+        """Built-in sculta preview without a custom camera, so sculta's own --aa / --view / --mode apply."""
+        cmd = [self.binary, "render", "--scene", "--no-strict", "--view", view, "--size", str(int(size))]
+        if aa:
+            cmd.append("--aa")
+        if smooth is not None:
+            cmd += ["--smooth", str(smooth)]
+        if mode:
+            cmd += ["--mode", mode]
+        cmd += ["--out", out, script]
+        try:
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=self.timeout)
+        except subprocess.TimeoutExpired:
+            return False
         return r.returncode == 0 and os.path.exists(out)
 
     def render_hero(self, script: str, info: dict | None, out: str) -> bool:
@@ -199,6 +309,216 @@ class ScultaRunner:
             except Exception as e:  # noqa: BLE001
                 st["eval_error"] = str(e)[:300]
         return st
+
+
+
+# ---------------------------------------------------------------- lint
+LINT_FEEDBACK_CODES = ("PART_INTERSECTION", "SELF_INTERSECTION", "THIN_WALL", "FLOATING_SHELL")
+
+
+def _lint_unavailable(reason: str) -> dict:
+    return {"available": False, "status": "unavailable", "clean": None, "issues": [], "contacts": [],
+            "counts": {}, "summary": "Lint: unavailable", "error": reason[:500], "raw": None}
+
+
+def lint_summary(lint: dict | None) -> str:
+    """Short human label, e.g. 'Lint: OK', 'Lint: 2 intersections', 'Lint: 1 intersection, 2 other issues'."""
+    if not lint or not lint.get("available"):
+        return "Lint: unavailable"
+    counts = lint.get("counts") or {}
+    inter = int(counts.get("PART_INTERSECTION", 0))
+    total = sum(int(v) for v in counts.values())
+    if lint.get("clean") and total == 0:
+        return "Lint: OK"
+    if total == 0:
+        return "Lint: OK" if lint.get("clean") is not False else "Lint: warnings"
+    parts = []
+    if inter:
+        parts.append(f"{inter} intersection" + ("" if inter == 1 else "s"))
+    other = total - inter
+    if other:
+        parts.append((f"{other} other issue" + ("" if other == 1 else "s")) if inter
+                     else (f"{other} issue" + ("" if other == 1 else "s")))
+    return "Lint: " + ", ".join(parts)
+
+
+def parse_lint(data: dict | None, relaxed: bool = False) -> dict:
+    """Normalize the JSON of `sculta lint --scene --json` (sculta 0.5.0)."""
+    if not isinstance(data, dict):
+        return _lint_unavailable("lint produced no JSON")
+    if data.get("ok") is False and "findings" not in data:
+        return _lint_unavailable(str(data.get("error") or "lint failed"))
+    issues = [f for f in (data.get("findings") or []) if isinstance(f, dict)]
+    contacts = [c for c in (data.get("contacts") or []) if isinstance(c, dict)]
+    counts: dict[str, int] = {}
+    for f in issues:
+        code = str(f.get("code") or "UNKNOWN")
+        counts[code] = counts.get(code, 0) + 1
+    out = {"available": True, "clean": bool(data.get("clean")) if "clean" in data else not issues,
+           "issues": issues, "contacts": contacts, "counts": counts,
+           "warnings": list(data.get("warnings") or []), "boolean_approximate": data.get("boolean_approximate"),
+           "relaxed": relaxed, "raw": data}
+    out["status"] = "ok" if (out["clean"] and not issues) else "issues"
+    out["feedback_codes"] = [c for c in LINT_FEEDBACK_CODES if counts.get(c)]
+    out["summary"] = lint_summary(out)
+    return out
+
+
+def run_lint(sculta_path: str, binary: str | None = None, timeout: int = 300, runner: "ScultaRunner | None" = None) -> dict:
+    """Run `sculta lint --scene --json` on a .sculta script and return structured lint data.
+
+    Retries with --no-strict when strict lint stops on an invariant violation (e.g. a self-intersecting
+    surface), so SELF_INTERSECTION is still reported. Never raises: failures return
+    {"available": False, "status": "unavailable", ...}."""
+    try:
+        b = runner.binary if runner is not None else resolve_sculta(binary)
+    except Exception as e:  # noqa: BLE001
+        return _lint_unavailable(str(e))
+    if not sculta_path or not os.path.exists(sculta_path):
+        return _lint_unavailable(f"script not found: {sculta_path}")
+
+    def call(relaxed: bool):
+        cmd = [b, "lint", "--scene", "--json"] + (["--no-strict"] if relaxed else []) + [sculta_path]
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        return r, _loads(r.stdout)
+
+    try:
+        r, data = call(False)
+        relaxed = False
+        if (not isinstance(data, dict) or "findings" not in data):
+            msg = (json.dumps(data) if isinstance(data, dict) else "") + (r.stderr or "")
+            if r.returncode == 3 or "invariant violation" in msg:
+                r, data = call(True)
+                relaxed = True
+        if isinstance(data, dict) and "findings" in data:
+            return parse_lint(data, relaxed)
+        err = ""
+        if isinstance(data, dict):
+            err = str(data.get("error") or "")
+        err = err or (r.stderr or r.stdout or f"sculta lint exited with code {r.returncode}").strip()
+        return _lint_unavailable(err)
+    except subprocess.TimeoutExpired:
+        return _lint_unavailable(f"sculta lint timed out after {timeout}s")
+    except Exception as e:  # noqa: BLE001
+        return _lint_unavailable(f"{type(e).__name__}: {e}")
+
+
+def lint_prompt_section(lint: dict | None, max_items: int = 6) -> str:
+    """Concise lint feedback for refinement prompts (only for actionable geometry problems)."""
+    if not lint or not lint.get("available"):
+        return ""
+    issues = [f for f in lint.get("issues") or [] if f.get("code") in LINT_FEEDBACK_CODES]
+    if not issues:
+        return ""
+    dist = {}
+    for c in lint.get("contacts") or []:
+        dist[(c.get("a"), c.get("b"))] = c.get("min_distance")
+        dist[(c.get("b"), c.get("a"))] = c.get("min_distance")
+    hints = {
+        "PART_INTERSECTION": "parts interpenetrate: separate them with clearance, or boolean-union them into one part",
+        "SELF_INTERSECTION": "faces of one shell pass through each other: fix the profile/boolean or reduce thickness",
+        "THIN_WALL": "paper-thin geometry: make it thicker",
+        "FLOATING_SHELL": "one part contains disconnected shells: overlap/union them or split into separate named parts",
+    }
+    order = {c: i for i, c in enumerate(LINT_FEEDBACK_CODES)}
+    issues.sort(key=lambda f: order.get(f.get("code"), 99))
+    lines = []
+    for f in issues[:max_items]:
+        code = f.get("code")
+        where = str(f.get("part") or "scene")
+        extra = ""
+        if code == "PART_INTERSECTION" and "<->" in where:
+            a, b = where.split("<->", 1)
+            d = dist.get((a, b))
+            if isinstance(d, (int, float)):
+                extra = f" (min_distance {d:.4g})"
+        msg = str(f.get("message") or "")
+        if code == "THIN_WALL" and msg:
+            extra = f" ({msg})"
+        lines.append(f"- {code} {where}{extra}: {hints.get(code, '')}")
+    more = len(issues) - len(lines)
+    tail = f"\n(+{more} more lint findings not listed)" if more > 0 else ""
+    counts = lint.get("counts") or {}
+    head = ", ".join(f"{counts[c]} {c}" for c in LINT_FEEDBACK_CODES if counts.get(c))
+    return ("\nSculta lint (sculta lint --scene): " + head + ". Fix these geometry problems in the next version "
+            "without changing parts that are already correct:\n" + "\n".join(lines) + tail + "\n")
+
+
+# ---------------------------------------------------------------- export / blueprint
+EXPORT_FORMATS = {
+    "stl": "model/stl",
+    "step": "model/step",
+    "3mf": "model/3mf",
+    "usdz": "model/vnd.usdz+zip",
+    "obj": "model/obj",
+}
+
+
+def export_model(sculta_path: str, out_path: str, fmt: str, binary: str | None = None, timeout: int = 600,
+                 runner: "ScultaRunner | None" = None) -> tuple[bool, str]:
+    """Export the whole scene of a .sculta script to stl/step/3mf/usdz/obj (or glb).
+
+    Uses `sculta eval --scene --out <file>` (format from the extension); retries with --no-strict when
+    strict mode rejects the geometry, like compile_script. Returns (ok, error)."""
+    fmt = str(fmt or "").lower().lstrip(".")
+    if fmt not in EXPORT_FORMATS and fmt != "glb":
+        return False, f"unsupported export format: {fmt}"
+    try:
+        b = runner.binary if runner is not None else resolve_sculta(binary)
+    except Exception as e:  # noqa: BLE001
+        return False, str(e)
+    if not os.path.exists(sculta_path):
+        return False, f"script not found: {sculta_path}"
+    last = ""
+    for strict in (True, False):
+        tmp = out_path + ".part." + fmt
+        if os.path.exists(tmp):
+            os.remove(tmp)
+        cmd = [b, "eval", "--scene"] + ([] if strict else ["--no-strict"]) + ["--out", tmp, sculta_path]
+        try:
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            return False, f"sculta eval timed out after {timeout}s"
+        if r.returncode == 0 and os.path.exists(tmp) and os.path.getsize(tmp) > 0:
+            os.replace(tmp, out_path)
+            return True, ""
+        if os.path.exists(tmp):
+            os.remove(tmp)
+        last = ((r.stderr or "") + "\n" + (r.stdout or "")).strip()[:2000] or f"sculta exited with code {r.returncode}"
+        if strict and "invariant violation" not in last and r.returncode != 3:
+            break
+    return False, last
+
+
+def draw_blueprint(sculta_path: str, out_svg_path: str, callouts: bool = True, binary: str | None = None,
+                   timeout: int = 600, runner: "ScultaRunner | None" = None) -> tuple[bool, str]:
+    """3-view orthographic blueprint SVG via `sculta draw --scene [--callouts] --out file.svg`."""
+    try:
+        b = runner.binary if runner is not None else resolve_sculta(binary)
+    except Exception as e:  # noqa: BLE001
+        return False, str(e)
+    if not os.path.exists(sculta_path):
+        return False, f"script not found: {sculta_path}"
+    last = ""
+    for strict in (True, False):
+        tmp = out_svg_path + ".part.svg"
+        if os.path.exists(tmp):
+            os.remove(tmp)
+        cmd = ([b, "draw", "--scene"] + (["--callouts"] if callouts else []) + ([] if strict else ["--no-strict"])
+               + ["--out", tmp, sculta_path])
+        try:
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            return False, f"sculta draw timed out after {timeout}s"
+        if r.returncode == 0 and os.path.exists(tmp) and os.path.getsize(tmp) > 0:
+            os.replace(tmp, out_svg_path)
+            return True, ""
+        if os.path.exists(tmp):
+            os.remove(tmp)
+        last = ((r.stderr or "") + "\n" + (r.stdout or "")).strip()[:2000] or f"sculta exited with code {r.returncode}"
+        if strict and "invariant violation" not in last and r.returncode != 3:
+            break
+    return False, last
 
 
 def _loads(s: str):

@@ -16,6 +16,28 @@ def resolve_dashboard(flag: bool | None) -> bool:
     return os.environ.get("SCULTA_DASHBOARD", "").strip().lower() in ("1", "true", "yes", "on")
 
 
+EXPORT_CHOICES = ("stl", "step", "3mf", "usdz", "obj", "svg")
+
+
+def parse_exports(values: list[str] | None) -> list[str]:
+    """Flatten repeated and comma-separated --export values; 'svg' means the 3-view blueprint."""
+    out: list[str] = []
+    for v in values or []:
+        for item in str(v).split(","):
+            f = item.strip().lower().lstrip(".")
+            if not f:
+                continue
+            if f == "stp":
+                f = "step"
+            if f in ("blueprint", "blueprint.svg"):
+                f = "svg"
+            if f not in EXPORT_CHOICES:
+                raise ValueError(f"unsupported --export format {item.strip()!r}; use " + ", ".join(EXPORT_CHOICES))
+            if f not in out:
+                out.append(f)
+    return out
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="sculta-gen",
@@ -53,6 +75,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--workers", type=int, default=2, help="server concurrent generation jobs (default 2)")
     p.add_argument("--dashboard", action="store_true", default=None,
                    help="with --serve: enable the /dashboard web UI (default off; or set SCULTA_DASHBOARD=1)")
+    p.add_argument("--export", action="append", default=[], metavar="FMT",
+                   help="also export the final model.sculta to extra formats in the output directory: "
+                        "stl, step, 3mf, usdz, obj, svg (3-view blueprint). Comma-separated or repeated, "
+                        "e.g. --export stl,step,svg or --export stl --export svg")
     p.add_argument("--version", action="version", version=f"sculta-gen {__version__}")
     return p
 
@@ -72,6 +98,11 @@ def main(argv: list[str] | None = None) -> int:
 
     if not args.image:
         build_parser().print_help()
+        return 2
+    try:
+        exports = parse_exports(args.export)
+    except ValueError as e:
+        print(f"error: {e}", file=sys.stderr)
         return 2
     if not args.provider or not args.model:
         print("error: --provider and --model are required", file=sys.stderr)
@@ -96,12 +127,31 @@ def main(argv: list[str] | None = None) -> int:
         from .server import scrub_secrets
         print(scrub_secrets(f"error: {type(e).__name__}: {e}"), file=sys.stderr)
         return 1
+    exported: dict = {}
+    if exports and m.get("status") == "completed":
+        from .sculta_runner import draw_blueprint, export_model
+        script = os.path.join(out, "model.sculta")
+        for f in exports:
+            if f == "svg":
+                dst = os.path.join(out, "blueprint.svg")
+                ok, err = draw_blueprint(script, dst, callouts=True, binary=args.sculta_bin)
+            else:
+                dst = os.path.join(out, f"model.{f}")
+                ok, err = export_model(script, dst, f, binary=args.sculta_bin)
+            exported[f] = os.path.abspath(dst) if ok else None
+            if not ok:
+                print(f"warning: export {f} failed: {err[:300]}", file=sys.stderr)
     g = m.get("glb") or {}
-    print(json.dumps({
+    summary = {
         "status": m["status"], "out": os.path.abspath(out), "final_iteration": m.get("final_iteration"),
         "wall_seconds": m.get("wall_seconds"), "usage_total": m.get("usage_total"),
         "glb": {k: g.get(k) for k in ("glb_bytes", "faces", "parts", "instances", "watertight")},
-    }, indent=2))
+    }
+    if m.get("lint"):
+        summary["lint"] = (m.get("lint") or {}).get("summary")
+    if exports:
+        summary["exports"] = exported
+    print(json.dumps(summary, indent=2))
     return 0
 
 

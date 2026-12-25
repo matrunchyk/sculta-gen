@@ -30,6 +30,13 @@ __all__ = [
     "pipe", "capsule", "extrude_poly", "prism", "tube", "revolve", "raw", "comment", "inst",
     "line_array", "ring_array", "rivets", "mirror_x", "track_loop", "emit", "build", "render",
     "deg", "rad", "polar", "linspace", "sin", "cos", "tan", "sqrt", "pi", "atan2",
+    "chain", "pipe_steps", "smooth_add", "smooth_cut", "smooth_intersect", "deform", "deform_step", "solidify",
+    "solidify_step", "gear", "thread", "nurbs", "nurbs_tube", "facets", "loft", "ellipse2d", "rect2d", "circle2d",
+    "slot2d", "offset2d", "union2d", "cut2d", "intersect2d", "fillet2d", "extrude_profile", "inset", "inset_step",
+    "extrude_faces", "extrude_faces_step", "grid_on", "grid_on_step", "smooth", "smooth_step", "flat", "repair",
+    "repair_step", "decimate", "decimate_step", "unwrap", "tangents", "vcolor", "features", "check", "swing_clear",
+    "slide_clear", "clearance", "grounded", "use_macro", "cbore_hole", "heatset_boss", "snap_hook", "gusset",
+    "pip_hinge_leaf", "d_shaft", "oring_groove", "macro_call", "STDLIB_MACROS",
 ]
 
 _IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -104,7 +111,7 @@ def _vec3(v, what="vector"):
 
 # ------------------------------------------------------------------ materials
 def define_mat(name, color=(0.8, 0.8, 0.8), roughness=0.5, metallic=0.0, emissive=None,
-               emissive_strength=None, alpha=None, transmission=None, **extra) -> str:
+               emissive_strength=None, alpha=None, transmission=None, ior=None, double_sided=None, **extra) -> str:
     """Define a named PBR material once. Parts refer to it by name; the full mat(...) step is emitted each time."""
     n = str(name)
     args = [f"color={_fmt(tuple(color))}", f"metallic={_num(metallic)}", f"roughness={_num(roughness)}"]
@@ -116,6 +123,10 @@ def define_mat(name, color=(0.8, 0.8, 0.8), roughness=0.5, metallic=0.0, emissiv
         args.append(f"alpha={_num(alpha)}")
     if transmission is not None:
         args.append(f"transmission={_num(transmission)}")
+    if ior is not None:
+        args.append(f"ior={_num(ior)}")
+    if double_sided is not None:
+        args.append(f"double_sided={_num(bool(double_sided))}")
     for k, v in extra.items():
         args.append(f"{k}={_fmt(v)}")
     _mats[n] = f"mat({_fmt(n)}, " + ", ".join(args) + ")"
@@ -462,6 +473,453 @@ def track_loop(name, length, height, width, x=0.0, y=0.0, z=None, thickness=None
     return n
 
 
+# ------------------------------------------------------------------ v0.7.0: expressions and extra pipes
+def _ex(v) -> str:
+    """A sculta expression: strings pass through verbatim, numbers/tuples/lists are formatted."""
+    if isinstance(v, str):
+        return v.strip()
+    return _fmt(v)
+
+
+def _kw(pairs) -> str:
+    return "".join(f", {k}={v}" for k, v in pairs if v is not None)
+
+
+def _dir(v) -> str:
+    if isinstance(v, str):
+        d = v.strip()
+        if d.lstrip("-").lower() in ("x", "y", "z"):
+            return d.lower()
+        return _fmt(d)
+    return _fmt(_vec3(v, "direction"))
+
+
+def _axis_or_vec(v) -> str:
+    if isinstance(v, str):
+        return _axis(v)
+    return _fmt(_vec3(v, "axis"))
+
+
+def _sel(sel) -> str:
+    """Selector for bevel/extrude/inset/grid_on/mat faces: bare identifiers pass through."""
+    return str(sel).strip()
+
+
+def pipe_steps(*steps) -> list[str]:
+    """Normalize pipe steps ('| bevel(all, 0.1)' or 'bevel(all, 0.1)') into a list."""
+    out = []
+    for s in steps:
+        if s is None:
+            continue
+        if isinstance(s, (list, tuple)):
+            out.extend(pipe_steps(*s))
+            continue
+        t = str(s).strip()
+        if t.startswith("|"):
+            t = t[1:].strip()
+        if t:
+            out.append(t)
+    return out
+
+
+def chain(expr, *steps) -> str:
+    """expr | step | step ... as a sculta expression string."""
+    return " | ".join([_ex(expr)] + pipe_steps(*steps))
+
+
+def _finish(name, expr, pipes=None, mat=None, pos=None, rot=None, scale=None, bevel=None, group=None,
+            pivot=None, extra_pipes=None) -> str:
+    extra = pipe_steps(pipes, extra_pipes)
+    return part(name, expr, mat=mat, pos=pos, rot=rot, scale=scale, bevel=bevel, group=group, pivot=pivot,
+                extra_pipes=extra or None)
+
+
+# ------------------------------------------------------------------ v0.7.0: smooth booleans
+def smooth_add(name, base, other, r, voxel_size=None, pipes=None, **kw) -> str:
+    """C1 smooth-filleted union of `base` and `other` (fillet radius r), watertight."""
+    return _finish(name, f"{_ex(base)} | smooth_add({_ex(other)}, {_num(r)}{_kw([('voxel_size', None if voxel_size is None else _num(voxel_size))])})",
+                   pipes, **kw)
+
+
+def smooth_cut(name, base, other, r, voxel_size=None, pipes=None, **kw) -> str:
+    """C1 smooth-filleted subtraction of `other` from `base` (fillet radius r)."""
+    return _finish(name, f"{_ex(base)} | smooth_cut({_ex(other)}, {_num(r)}{_kw([('voxel_size', None if voxel_size is None else _num(voxel_size))])})",
+                   pipes, **kw)
+
+
+def smooth_intersect(name, base, other, r, voxel_size=None, pipes=None, **kw) -> str:
+    """C1 smooth-filleted intersection of `base` and `other`."""
+    return _finish(name, f"{_ex(base)} | smooth_intersect({_ex(other)}, {_num(r)}{_kw([('voxel_size', None if voxel_size is None else _num(voxel_size))])})",
+                   pipes, **kw)
+
+
+# ------------------------------------------------------------------ v0.7.0: deformations and solidify
+DEFORM_KINDS = ("bend", "twist", "taper", "shear", "curve", "lattice", "noise")
+
+
+def deform_step(kind, axis=None, angle=None, factor=None, dir=None, subdivs=None, path=None, corners=None,
+                amount=None, scale=None, octaves=None, seed=None) -> str:
+    """Return a `deform("kind", ...)` pipe step."""
+    k = str(kind).strip().strip('"').lower()
+    if k not in DEFORM_KINDS:
+        raise ValueError(f"deform kind must be one of {DEFORM_KINDS}, got {kind!r}")
+    args = [_fmt(k)]
+    if axis is not None:
+        args.append(f"axis={_axis(axis)}")
+    if angle is not None:
+        args.append(f"angle={_num(angle)}")
+    if factor is not None:
+        args.append(f"factor={_num(factor)}")
+    if dir is not None:
+        args.append(f"dir={_dir(dir)}")
+    if subdivs is not None:
+        args.append(f"subdivs={int(subdivs)}")
+    if path is not None:
+        args.append("path=" + (path.strip() if isinstance(path, str) else _pts(path)))
+    if corners is not None:
+        c = list(corners)
+        if len(c) != 8:
+            raise ValueError("lattice corners must be 8 points in bit order 000,100,010,110,001,101,011,111")
+        args.append("corners=" + _pts(c))
+    if amount is not None:
+        args.append(f"amount={_num(amount)}")
+    if scale is not None:
+        args.append(f"scale={_num(scale)}")
+    if octaves is not None:
+        args.append(f"octaves={int(octaves)}")
+    if seed is not None:
+        args.append(f"seed={int(seed)}")
+    return "deform(" + ", ".join(args) + ")"
+
+
+def deform(name, source, kind, pipes=None, axis=None, angle=None, factor=None, dir=None, subdivs=None, path=None,
+           corners=None, amount=None, deform_scale=None, octaves=None, seed=None, **kw) -> str:
+    """Deform an existing part/expression: bend, twist, taper, shear, curve, lattice or noise."""
+    step = deform_step(kind, axis=axis, angle=angle, factor=factor, dir=dir, subdivs=subdivs, path=path,
+                       corners=corners, amount=amount, scale=deform_scale, octaves=octaves, seed=seed)
+    return _finish(name, chain(source, step), pipes, **kw)
+
+
+def solidify_step(t, offset=None, open_top=None) -> str:
+    return "solidify(" + _num(t) + _kw([("offset", None if offset is None else _num(offset)),
+                                      ("open_top", None if open_top is None else _num(bool(open_top)))]) + ")"
+
+
+def solidify(name, source, t, offset=None, open_top=None, pipes=None, **kw) -> str:
+    """Vertex-normal offset shell of thickness t (safe on concave/curved shapes)."""
+    return _finish(name, chain(source, solidify_step(t, offset, open_top)), pipes, **kw)
+
+
+# ------------------------------------------------------------------ v0.7.0: primitives, curves, 2D sketches
+def gear(name, teeth, module=1.0, h=1.0, pressure_angle=None, bore=None, pipes=None, **kw) -> str:
+    """Involute spur gear (tooth 0 on +X)."""
+    e = (f"gear({int(teeth)}, module={_num(module)}, h={_num(h)}"
+         + _kw([("pressure_angle", None if pressure_angle is None else _num(pressure_angle)),
+                ("bore", None if bore is None else _num(bore))]) + ")")
+    return _finish(name, e, pipes, **kw)
+
+
+def thread(name, r0, r1, pitch, turns, pipes=None, **kw) -> str:
+    """Helical screw thread solid (r0 minor radius, r1 major radius)."""
+    return _finish(name, f"thread({_num(r0)}, {_num(r1)}, {_num(pitch)}, {_num(turns)})", pipes, **kw)
+
+
+def nurbs(points, degree=None, segs=None, weights=None) -> str:
+    """NURBS 3D path expression (feed into tube(), sweep() or deform curve path=)."""
+    return ("nurbs(" + _pts(points) + _kw([("degree", None if degree is None else int(degree)),
+                                         ("segs", None if segs is None else int(segs)),
+                                         ("weights", None if weights is None else "[" + ", ".join(_num(w) for w in weights) + "]")])
+            + ")")
+
+
+def nurbs_tube(name, points, r=0.08, degree=None, segs=None, weights=None, pipes=None, **kw) -> str:
+    """Round tube of radius r along a NURBS curve through `points`."""
+    return _finish(name, f"tube({nurbs(points, degree, segs, weights)}, r={_num(r)})", pipes, **kw)
+
+
+def facets(name, points, faces, t=None, offset=None, tags=None, pipes=None, **kw) -> str:
+    """Faceted polyhedron from 3D corners and face index lists (faces must be lists, e.g. [[0, 2, 1], ...])."""
+    fs = "[" + ", ".join("[" + ", ".join(str(int(i)) for i in f) + "]" for f in faces) + "]"
+    e = ("facets(" + _pts(points) + ", " + fs
+         + _kw([("t", None if t is None else _num(t)), ("offset", None if offset is None else _num(offset)),
+                ("tags", None if tags is None else "[" + ", ".join(_fmt(str(x)) for x in tags) + "]")]) + ")")
+    return _finish(name, e, pipes, **kw)
+
+
+def loft(name, sections, segs=None, t=None, pipes=None, **kw) -> str:
+    """Loft through sections [(z, [(x, y), ...]), ...]; t= wall thickness for a hollow loft."""
+    secs = "[" + ", ".join(f"({_num(z)}, {_pts(pts)})" for z, pts in sections) + "]"
+    e = "loft(" + secs + _kw([("segs", None if segs is None else int(segs)), ("t", None if t is None else _num(t))]) + ")"
+    return _finish(name, e, pipes, **kw)
+
+
+def _at2(at):
+    return None if at is None else _fmt((float(at[0]), float(at[1])))
+
+
+def ellipse2d(rx, ry, at=None, segs=None) -> str:
+    return "ellipse2d(" + _num(rx) + ", " + _num(ry) + _kw([("at", _at2(at)), ("segs", None if segs is None else int(segs))]) + ")"
+
+
+def rect2d(w, h, at=None, r=None) -> str:
+    return "rect2d(" + _num(w) + ", " + _num(h) + _kw([("at", _at2(at)), ("r", None if r is None else _num(r))]) + ")"
+
+
+def circle2d(r, at=None, segs=None) -> str:
+    return "circle2d(" + _num(r) + _kw([("at", _at2(at)), ("segs", None if segs is None else int(segs))]) + ")"
+
+
+def slot2d(length, width, at=None) -> str:
+    return "slot2d(" + _num(length) + ", " + _num(width) + _kw([("at", _at2(at))]) + ")"
+
+
+def offset2d(profile, d, join=None, segs=None) -> str:
+    return chain(profile, "offset2d(" + _num(d) + _kw([("join", None if join is None else _fmt(str(join))),
+                                                     ("segs", None if segs is None else int(segs))]) + ")")
+
+
+def union2d(a, b) -> str:
+    return chain(a, f"union2d({_ex(b)})")
+
+
+def cut2d(a, b) -> str:
+    return chain(a, f"cut2d({_ex(b)})")
+
+
+def intersect2d(a, b) -> str:
+    return chain(a, f"intersect2d({_ex(b)})")
+
+
+def fillet2d(profile, r, segs=None) -> str:
+    return chain(profile, f"fillet2d({_num(r)}" + _kw([("segs", None if segs is None else int(segs))]) + ")")
+
+
+def extrude_profile(name, profile, z0=0.0, z1=1.0, pipes=None, **kw) -> str:
+    """Extrude a 2D profile expression (from ellipse2d/union2d/...) along Z from z0 to z1."""
+    return _finish(name, f"{_ex(profile)} | extrude2d({_num(z0)}, {_num(z1)})", pipes, **kw)
+
+
+def inset_step(faces, amt, depth=None) -> str:
+    return f"inset({_sel(faces)}, {_num(amt)}" + _kw([("depth", None if depth is None else _num(depth))]) + ")"
+
+
+def inset(name, source, faces, amt, depth=None, pipes=None, **kw) -> str:
+    """Inset faces (top|bottom|sides|all) by amt, optionally pushed in/out by depth."""
+    return _finish(name, chain(source, inset_step(faces, amt, depth)), pipes, **kw)
+
+
+def extrude_faces_step(faces, d) -> str:
+    return f"extrude({_sel(faces)}, {_num(d)})"
+
+
+def extrude_faces(name, source, faces, d, pipes=None, **kw) -> str:
+    """Extrude selected faces by distance d."""
+    return _finish(name, chain(source, extrude_faces_step(faces, d)), pipes, **kw)
+
+
+def grid_on_step(faces, du, dv, w=None, d=None, origin=None, offset=None) -> str:
+    return (f"grid_on({_sel(faces)}, du={_num(du)}, dv={_num(dv)}"
+            + _kw([("w", None if w is None else _num(w)), ("d", None if d is None else _num(d)),
+                   ("origin", None if origin is None else _fmt(_vec3(origin, "origin"))),
+                   ("offset", None if offset is None else _num(offset))]) + ")")
+
+
+def grid_on(name, source, faces, du, dv, w=None, d=None, origin=None, offset=None, pipes=None, **kw) -> str:
+    """Raised grid/rib pattern on selected faces."""
+    return _finish(name, chain(source, grid_on_step(faces, du, dv, w, d, origin, offset)), pipes, **kw)
+
+
+# ------------------------------------------------------------------ v0.7.0: shading and mesh ops
+def smooth_step(angle=None, weighted=None) -> str:
+    return "smooth(" + ", ".join(x for x in [None if angle is None else _num(angle),
+                                             None if weighted is None else "weighted=" + _num(bool(weighted))] if x) + ")"
+
+
+def smooth(name, source, angle=None, weighted=None, pipes=None, **kw) -> str:
+    """Auto-smooth normals (angle in degrees, default 35)."""
+    return _finish(name, chain(source, smooth_step(angle, weighted)), pipes, **kw)
+
+
+def flat(name, source, pipes=None, **kw) -> str:
+    """Flat shading."""
+    return _finish(name, chain(source, "flat()"), pipes, **kw)
+
+
+def repair_step(weld_tol=None, fill_holes=None, fix_winding=None) -> str:
+    return "repair(" + ", ".join(x for x in [
+        None if weld_tol is None else "weld_tol=" + _num(weld_tol),
+        None if fill_holes is None else "fill_holes=" + _num(bool(fill_holes)),
+        None if fix_winding is None else "fix_winding=" + _num(bool(fix_winding))] if x) + ")"
+
+
+def repair(name, source, weld_tol=None, fill_holes=None, fix_winding=None, pipes=None, **kw) -> str:
+    """Topology-preserving mesh healing (weld, fill holes, fix winding)."""
+    return _finish(name, chain(source, repair_step(weld_tol, fill_holes, fix_winding)), pipes, **kw)
+
+
+def decimate_step(ratio=None, faces=None) -> str:
+    if ratio is None and faces is None:
+        return "decimate()"
+    return "decimate(" + ", ".join(x for x in [None if ratio is None else "ratio=" + _num(ratio),
+                                               None if faces is None else "faces=" + str(int(faces))] if x) + ")"
+
+
+def decimate(name, source, ratio=None, faces=None, pipes=None, **kw) -> str:
+    """QEM decimation keeping the mesh watertight (ratio=0.5 or target faces=)."""
+    return _finish(name, chain(source, decimate_step(ratio, faces)), pipes, **kw)
+
+
+def unwrap(name, source, angle=None, margin=None, pipes=None, **kw) -> str:
+    """LSCM UV unwrap into [0,1]^2 (also emits TANGENT)."""
+    step = "unwrap(" + ", ".join(x for x in [None if angle is None else "angle=" + _num(angle),
+                                             None if margin is None else "margin=" + _num(margin)] if x) + ")"
+    return _finish(name, chain(source, step), pipes, **kw)
+
+
+def tangents(name, source, mode=None, origin=None, axis=None, pipes=None, **kw) -> str:
+    step = "tangents(" + ", ".join(x for x in [None if mode is None else "mode=" + _fmt(str(mode)),
+                                               None if origin is None else "origin=" + _fmt(_vec3(origin)),
+                                               None if axis is None else "axis=" + _axis(axis)] if x) + ")"
+    return _finish(name, chain(source, step), pipes, **kw)
+
+
+def vcolor(name, source, color=None, low=None, high=None, ramp=None, axis=None, **opts) -> str:
+    """Bake vertex colors (COLOR_0): flat color=, height ramp low=/high=, or ramp=[(pos, color), ...]."""
+    kw = {k: opts.pop(k) for k in list(opts) if k in ("sun", "shadow", "ambient", "steps", "ao", "faces", "multiply")}
+    pipes = opts.pop("pipes", None)
+    args = []
+    if color is not None:
+        args.append("color=" + _fmt(tuple(color)))
+    if low is not None:
+        args.append("low=" + _fmt(tuple(low)))
+    if high is not None:
+        args.append("high=" + _fmt(tuple(high)))
+    if ramp is not None:
+        args.append("ramp=[" + ", ".join(f"({_num(p)}, {_fmt(tuple(c))})" for p, c in ramp) + "]")
+    if axis is not None:
+        args.append("axis=" + _axis(axis))
+    for k, v in kw.items():
+        args.append(f"{k}={_sel(v) if k == 'faces' else _fmt(v)}")
+    return _finish(name, chain(source, "vcolor(" + ", ".join(args) + ")"), pipes, **opts)
+
+
+def features(part_name) -> str:
+    """Expression `features(part)` returning compact CAD facts (use inside assert or raw())."""
+    return f"features({_name(part_name)})"
+
+
+# ------------------------------------------------------------------ v0.7.0: spatial / rig motion contracts
+def _assert(expr, message=None) -> None:
+    _lines.append("assert " + expr + ("" if message is None else ", " + _fmt(str(message))))
+
+
+def check(expr, message=None) -> None:
+    """Emit `assert <expr>[, "msg"]`. A failing assert is an invariant violation (compile error -> repair)."""
+    _assert(str(expr).strip(), message)
+
+
+def swing_clear(moving, obstacle, origin=None, axis="z", deg=90, steps=None, tol=None, min_clearance=0.0,
+                message=None) -> str:
+    """Assert that rotating `moving` about the hinge (origin, axis) by deg stays clear of `obstacle`.
+
+    swing_clear returns the minimum clearance along the sweep (negative on collision)."""
+    e = (f"swing_clear({_ex(moving)}, {_ex(obstacle)}"
+         + _kw([("origin", None if origin is None else _fmt(_vec3(origin, "origin"))),
+                ("axis", _axis_or_vec(axis)), ("deg", _num(deg)),
+                ("steps", None if steps is None else int(steps)), ("tol", None if tol is None else _num(tol))]) + ")")
+    _assert(f"{e} >= {_num(min_clearance)}", message)
+    return e
+
+
+def slide_clear(moving, obstacle, dir=(1, 0, 0), dist=1.0, steps=None, tol=None, min_clearance=0.0,
+                message=None) -> str:
+    """Assert that sliding `moving` along dir by dist stays clear of `obstacle`."""
+    e = (f"slide_clear({_ex(moving)}, {_ex(obstacle)}, dir={_dir(dir)}, dist={_num(dist)}"
+         + _kw([("steps", None if steps is None else int(steps)), ("tol", None if tol is None else _num(tol))]) + ")")
+    _assert(f"{e} >= {_num(min_clearance)}", message)
+    return e
+
+
+def clearance(a, b, minimum=0.0, message=None) -> str:
+    """Assert clearance(a, b) >= minimum (surface distance between two parts)."""
+    e = f"clearance({_ex(a)}, {_ex(b)})"
+    _assert(f"{e} >= {_num(minimum)}", message)
+    return e
+
+
+def grounded(part_name, z=None, tol=None, message=None) -> str:
+    """Assert that a part rests on z (default 0)."""
+    e = (f"grounded({_ex(part_name)}" + _kw([("z", None if z is None else _num(z)),
+                                            ("tol", None if tol is None else _num(tol))]) + ")")
+    _assert(e, message)
+    return e
+
+
+# ------------------------------------------------------------------ v0.7.0: stdlib macros (sculta spec --topic stdlib)
+STDLIB_MACROS = {
+    "cbore_hole": "def cbore_hole(r_thru, r_head, depth_head, h_total, eps=0.5) = cyl(r_thru, h_total + 2*eps, z0=-eps) | add(cyl(r_head, depth_head + 2*eps, z0=h_total - depth_head))",
+    "heatset_boss": "def heatset_boss(r_od, r_insert, h, depth_insert) = cyl(r_od, h, z0=0) | cut(cyl(r_insert, depth_insert + 1, z0=h - depth_insert))",
+    "snap_hook": "def snap_hook(len, w, t, barb, lip=1.5) = extrude2d([(0, 0), (len + lip, 0), (len + lip, t), (len, t + barb), (len, t), (0, t)], -w/2, w/2) | rot(90, 0, 0)",
+    "gusset": "def gusset(len, h, t) = extrude2d([(0, 0), (len, 0), (0, h)], -t/2, t/2) | rot(90, 0, 0)",
+    "pip_hinge_leaf": "def pip_hinge_leaf(r_pin, gap, wall, w_knuckle, l_leaf, t_leaf) = circle2d(r_pin + gap + wall) | union2d(rect2d(l_leaf, t_leaf, at=(r_pin + gap + wall*0.5 + l_leaf/2, 0))) | cut2d(circle2d(r_pin + gap)) | extrude2d(-w_knuckle/2, w_knuckle/2) | rot(0, 90, 0)",
+    "d_shaft": "def d_shaft(r, flat_depth, h) = circle2d(r) | cut2d(rect2d(2*r, 2*r, at=(2*r - flat_depth, 0))) | extrude2d(0, h)",
+    "oring_groove": "def oring_groove(r_id, width, depth, z0=0) = pipe(r_id + width, r_id, depth, z0=z0)",
+}
+_macros_used: list[str] = []
+
+
+def use_macro(macro: str) -> None:
+    """Remember a stdlib macro; its `def` line is written before the first statement at render time."""
+    if macro not in STDLIB_MACROS:
+        raise ValueError(f"unknown stdlib macro {macro!r}")
+    if macro not in _macros_used:
+        _macros_used.append(macro)
+
+
+def _call(macro, args, kwargs=None) -> str:
+    use_macro(macro)
+    a = [_ex(x) for x in args]
+    for k, v in (kwargs or {}).items():
+        if v is not None:
+            a.append(f"{k}={_ex(v)}")
+    return f"{macro}(" + ", ".join(a) + ")"
+
+
+def cbore_hole(r_thru, r_head, depth_head, h_total, eps=None) -> str:
+    """Counterbored fastener cutter expression (use as cutter: part | cut(<expr>))."""
+    return _call("cbore_hole", [r_thru, r_head, depth_head, h_total], {"eps": eps})
+
+
+def heatset_boss(name, r_od, r_insert, h, depth_insert, pipes=None, **kw) -> str:
+    return _finish(name, _call("heatset_boss", [r_od, r_insert, h, depth_insert]), pipes, **kw)
+
+
+def snap_hook(name, length, w, t, barb, lip=None, pipes=None, **kw) -> str:
+    return _finish(name, _call("snap_hook", [length, w, t, barb], {"lip": lip}), pipes, **kw)
+
+
+def gusset(name, length, h, t, pipes=None, **kw) -> str:
+    return _finish(name, _call("gusset", [length, h, t]), pipes, **kw)
+
+
+def pip_hinge_leaf(name, r_pin, gap, wall, w_knuckle, l_leaf, t_leaf, pipes=None, **kw) -> str:
+    return _finish(name, _call("pip_hinge_leaf", [r_pin, gap, wall, w_knuckle, l_leaf, t_leaf]), pipes, **kw)
+
+
+def d_shaft(name, r, flat_depth, h, pipes=None, **kw) -> str:
+    return _finish(name, _call("d_shaft", [r, flat_depth, h]), pipes, **kw)
+
+
+def oring_groove(r_id, width, depth, z0=None) -> str:
+    """O-ring gland groove cutter expression (use as cutter)."""
+    return _call("oring_groove", [r_id, width, depth], {"z0": z0})
+
+
+def macro_call(macro, *args, **kwargs) -> str:
+    """Generic stdlib macro call expression; emits the macro definition once."""
+    return _call(macro, list(args), kwargs)
+
+
 # ------------------------------------------------------------------ math helpers (plain Python floats)
 deg = math.degrees
 rad = math.radians
@@ -487,7 +945,8 @@ def linspace(a, b, n):
 
 # ------------------------------------------------------------------ output
 def render() -> str:
-    return "\n".join(_lines) + "\n"
+    head = [STDLIB_MACROS[m] for m in _macros_used]
+    return "\n".join(head + _lines) + "\n"
 
 
 def emit(path: str | None = None) -> str:

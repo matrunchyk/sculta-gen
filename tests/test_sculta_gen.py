@@ -1419,3 +1419,331 @@ def test_health_reports_blender_concurrency(client, monkeypatch):
     monkeypatch.setenv("SCULTA_BLENDER_CONCURRENCY", "2")
     h = c.get("/health").json()
     assert h["blender_concurrency"] == 2 and "blender_threads" in h
+
+
+# ------------------------------------------------------------------ v0.7.0
+SCULTA_V070 = os.environ.get("SCULTA_BIN") or "/workspace/sculta-test/sculta/target/release/sculta"
+needs_sculta_v070 = pytest.mark.skipif(not os.path.exists(SCULTA_V070), reason="sculta binary not available")
+
+LINT_BAD = "base = box(2, 2, 0.5, z0=0)\npost = box(0.3, 0.3, 1, z0=0.2)\nthin = box(1, 1, 0.001, at=(0, 0, 2))\n"
+LINT_GOOD = "base = box(2, 2, 0.5, z0=0)\ntop = box(1, 1, 1, z0=0.5)\n"
+LINT_SELF = "bow = extrude2d([(0,0),(2,0),(0.5,0.5),(2,2),(0,2),(1.5,1.2)], 0, 1)\n"
+
+
+def test_parse_lint_and_prompt_section():
+    from sculta_gen.sculta_runner import lint_prompt_section, lint_summary, parse_lint
+    raw = {"boolean_approximate": False, "clean": False,
+           "contacts": [{"a": "base", "b": "post", "kind": "Intersecting", "min_distance": 0.0}],
+           "findings": [
+               {"code": "THIN_WALL", "message": "paper-thin geometry", "part": "thin", "severity": "warn"},
+               {"code": "EXTREME_ASPECT", "message": "extreme aspect ratio", "part": "thin", "severity": "warn"},
+               {"code": "PART_INTERSECTION", "message": "parts volumetrically interpenetrate", "part": "base<->post",
+                "severity": "warn"}],
+           "warnings": []}
+    lint = parse_lint(raw)
+    assert lint["available"] and lint["status"] == "issues" and lint["clean"] is False
+    assert lint["counts"] == {"THIN_WALL": 1, "EXTREME_ASPECT": 1, "PART_INTERSECTION": 1}
+    assert lint["contacts"][0]["min_distance"] == 0.0 and lint["raw"] is raw
+    assert lint_summary(lint) == "Lint: 1 intersection, 2 other issues"
+    sec = lint_prompt_section(lint)
+    assert "PART_INTERSECTION base<->post" in sec and "THIN_WALL thin" in sec
+    assert "EXTREME_ASPECT" not in sec  # only actionable geometry codes are fed back
+    clean = parse_lint({"clean": True, "contacts": [], "findings": [], "warnings": []})
+    assert clean["status"] == "ok" and clean["summary"] == "Lint: OK"
+    assert lint_prompt_section(clean) == ""
+    many = parse_lint({"clean": False, "contacts": [], "findings": [
+        {"code": "PART_INTERSECTION", "part": f"a{i}<->b{i}", "message": "x"} for i in range(10)]})
+    capped = lint_prompt_section(many, max_items=6)
+    assert capped.count("PART_INTERSECTION a") == 6 and "+4 more" in capped
+    assert lint_summary(many) == "Lint: 10 intersections"
+
+
+def test_run_lint_degrades_gracefully(tmp_path):
+    from sculta_gen.sculta_runner import run_lint
+    fake = tmp_path / "oldsculta"
+    fake.write_text("#!/bin/sh\necho \"ERR: unknown subcommand 'lint'\" >&2\nexit 2\n")
+    fake.chmod(0o755)
+    p = tmp_path / "m.sculta"
+    p.write_text(LINT_GOOD)
+    res = run_lint(str(p), binary=str(fake))
+    assert res["available"] is False and res["status"] == "unavailable" and res["summary"] == "Lint: unavailable"
+    assert run_lint(str(tmp_path / "missing.sculta"), binary=str(fake))["available"] is False
+    assert run_lint(str(p), binary=str(tmp_path / "nope"))["available"] is False
+
+
+@needs_sculta_v070
+def test_run_lint_real_binary(tmp_path):
+    from sculta_gen.sculta_runner import lint_prompt_section, run_lint
+    bad = tmp_path / "bad.sculta"
+    bad.write_text(LINT_BAD)
+    lint = run_lint(str(bad), binary=SCULTA_V070)
+    assert lint["available"] and lint["clean"] is False
+    assert lint["counts"].get("PART_INTERSECTION") == 1 and lint["counts"].get("THIN_WALL") == 1
+    assert any(c["kind"] == "Intersecting" and "min_distance" in c for c in lint["contacts"])
+    assert lint["summary"] == "Lint: 1 intersection, 2 other issues"
+    good = tmp_path / "good.sculta"
+    good.write_text(LINT_GOOD)
+    ok = run_lint(str(good), binary=SCULTA_V070)
+    assert ok["available"] and ok["clean"] is True and ok["summary"] == "Lint: OK"
+    selfx = tmp_path / "self.sculta"
+    selfx.write_text(LINT_SELF)
+    sl = run_lint(str(selfx), binary=SCULTA_V070)
+    assert sl["available"] and sl["relaxed"] is True and sl["counts"].get("SELF_INTERSECTION") == 1
+    assert "SELF_INTERSECTION bow" in lint_prompt_section(sl)
+    shell = tmp_path / "shell.sculta"
+    shell.write_text("body = box(2,2,1) | add(sphere(0.3, at=(3,0,0)))\n")
+    assert run_lint(str(shell), binary=SCULTA_V070)["counts"].get("FLOATING_SHELL") == 1
+    syn = tmp_path / "syn.sculta"
+    syn.write_text("x = box(\n")
+    assert run_lint(str(syn), binary=SCULTA_V070)["available"] is False
+
+
+@needs_sculta_v070
+def test_pipeline_lint_files_metadata_and_prompt(tmp_path, png, monkeypatch):
+    bad = F + "sculta\n" + LINT_BAD + F
+    good = F + "sculta\n" + LINT_GOOD + F
+    m, out, calls, logs = _pipeline_with_responses(tmp_path, png, monkeypatch, [bad, good], iters=2,
+                                                   builder_mode="sculta")
+    assert m["status"] == "completed"
+    it1 = json.loads((out / "iterations" / "v1_lint.json").read_text())
+    assert it1["counts"].get("PART_INTERSECTION") == 1
+    assert (out / "iterations" / "v1" / "lint.json").exists() and (out / "iterations" / "v2" / "lint.json").exists()
+    assert "Sculta lint" in calls[1]["text"] and "PART_INTERSECTION base<->post" in calls[1]["text"]
+    assert "Connectivity check" in calls[1]["text"]  # connectivity feedback is kept alongside lint
+    final = json.loads((out / "lint.json").read_text())
+    assert m["lint"]["summary"] == final["summary"]
+    assert m["iterations"][0]["lint"]["counts"].get("PART_INTERSECTION") == 1
+    assert "lint.json" in m["files"]
+    assert any("Lint:" in l for l in logs)
+
+
+@needs_sculta_v070
+def test_repair_fallback_records_repair(tmp_path):
+    from sculta_gen.sculta_runner import ScultaRunner
+    p = tmp_path / "self.sculta"
+    p.write_text(LINT_SELF)
+    ok, err, info = ScultaRunner(SCULTA_V070).compile_script(str(p), str(tmp_path / "self.glb"))
+    assert ok and info["compiled_with"] == "--no-strict"
+    assert info["repair"]["attempted"] is True
+    assert (tmp_path / "self.glb").stat().st_size > 0
+    assert not (tmp_path / "self.repair.glb").exists()
+
+
+def _dsl_module():
+    import importlib.util
+    path = os.path.join(os.path.dirname(__file__), "..", "sculta_gen", "assets", "sculta_dsl.py")
+    spec = importlib.util.spec_from_file_location("sculta_dsl_v070", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+DSL_V070_BUILD = '''from sculta_dsl import *
+define_mat("glass", color=(0.9, 0.95, 1.0), transmission=1.0, ior=1.45, double_sided=True, roughness=0.05)
+define_mat("steel", color=(0.6, 0.62, 0.65), metallic=0.9, roughness=0.3)
+smooth_add("blob", "box(1, 1, 1)", "sphere(0.6, at=(0.5, 0.5, 0.5))", 0.15, mat="steel")
+smooth_cut("holed", "box(1, 1, 1)", "cyl(0.3, 2)", 0.05, pos=(3, 0, 0))
+smooth_intersect("lens", "box(1, 1, 1)", "sphere(0.7)", 0.1, pos=(6, 0, 0))
+deform("bent", "box(0.2, 0.2, 2)", "bend", axis="z", angle=60, pos=(0, 3, 0))
+deform("twisted", "box(0.5, 0.5, 2)", "twist", axis="z", angle=90, pos=(2, 3, 0))
+deform("sheared", "box(1, 1, 2)", "shear", axis="z", factor=0.3, dir="x", pos=(4, 3, 0))
+deform("tapered", "box(1, 1, 2)", "taper", axis="z", factor=0.5, pos=(6, 3, 0))
+deform("curved", "cyl(0.1, 2)", "curve", path="bezier([(0,0,0),(0.5,0,1),(0,0,2)])", axis="z", pos=(8, 3, 0))
+deform("noisy", "sphere(1)", "noise", amount=0.05, deform_scale=0.5, octaves=3, seed=1, pos=(12, 3, 0))
+solidify("shell", "sphere(1)", 0.05, pos=(0, 6, 1))
+gear("g", 12, module=0.1, h=0.2, bore=0.1, pos=(3, 6, 0))
+thread("th", 0.4, 0.5, 0.1, 5, pos=(5, 6, 0))
+capsule("cap", 0.3, 1.0, pos=(7, 6, 0.5))
+nurbs_tube("nt", [(0,0,0),(1,0,1),(2,0,0)], r=0.05, degree=2, pos=(9, 6, 0))
+facets("tet", [(0,0,0),(1,0,0),(0,1,0),(0,0,1)], [[0,2,1],[0,1,3],[1,2,3],[2,0,3]], pos=(11, 6, 0))
+loft("lf", [(0, [(0,0),(1,0),(1,1),(0,1)]), (1, [(0.2,0.2),(0.8,0.2),(0.8,0.8),(0.2,0.8)])], t=0.05, pos=(13, 6, 0))
+extrude_profile("plate2d", offset2d(ellipse2d(1.2, 0.6), 0.1, join="round"), 0, 0.3, pos=(0, 9, 0))
+extrude_profile("plate2d_b", cut2d(union2d(rect2d(2, 1), circle2d(0.8, at=(1, 0))), slot2d(0.5, 0.2)), 0, 0.3, pos=(4, 9, 0))
+inset("ins", "box(1,1,1)", "top", 0.1, depth=-0.1, pos=(7, 9, 0))
+extrude_faces("ext", "box(1,1,1)", "top", 0.3, pos=(9, 9, 0))
+grid_on("grd", "box(1,1,1)", "top", 0.2, 0.2, w=0.02, d=0.05, pos=(11, 9, 0))
+smooth("sm", "sphere(0.5)", 50, pos=(0, 12, 0.5), mat="glass")
+flat("fl", "sphere(0.5)", pos=(2, 12, 0.5))
+repair("rep", "box(1,1,1)", pos=(4, 12, 0))
+decimate("dec", "sphere(1)", ratio=0.5, pos=(6, 12, 1))
+unwrap("uv", "box(1,1,1)", angle=45, margin=0.01, pos=(12, 12, 0))
+vcolor("vc", "box(1,1,1)", low=(0,0,1), high=(1,0,0), axis="z", pos=(14, 12, 0))
+tangents("tg", "cyl(1,1)", mode="radial", pos=(16, 12, 0))
+box("bev", (1,1,1), pos=(18, 12, 0), bevel=("horizontal", 0.05, 2))
+heatset_boss("boss", 0.4, 0.2, 0.8, 0.55, pos=(0, -3, 0))
+snap_hook("hook", 1, 0.3, 0.1, 0.1, lip=0.15, pos=(2, -3, 0))
+gusset("rib", 1, 0.8, 0.1, pos=(4, -3, 0))
+pip_hinge_leaf("hinge", 0.1, 0.02, 0.08, 0.4, 0.8, 0.1, pos=(6, -3, 0))
+d_shaft("shaft", 0.3, 0.08, 1, pos=(8, -3, 0))
+part("plate", "box(4, 4, 0.5, z0=0) | cut(" + cbore_hole(0.15, 0.3, 0.15, 0.5) + ")")
+part("gland", "cyl(1, 0.3, z0=0) | cut(" + oring_groove(0.6, 0.1, 0.08, z0=0.22) + ")", pos=(0, -7, 0))
+box("body", (2, 2, 1), pos=(10, -3, 0.5))
+box("door", (1.2, 0.05, 0.8), pos=(10.4, -4.03, 0.5))
+grounded("body", z=0)
+clearance("g", "th", minimum=0.1)
+slide_clear("hook", "rib", dir="x", dist=0.2)
+'''
+
+
+def test_dsl_v070_helpers_emit_expected_syntax(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "build.py").write_text(DSL_V070_BUILD)
+    import subprocess, sys
+    src = open(os.path.join(os.path.dirname(__file__), "..", "sculta_gen", "assets", "sculta_dsl.py")).read()
+    (tmp_path / "sculta_dsl.py").write_text(src)
+    r = subprocess.run([sys.executable, "build.py"], cwd=tmp_path, capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    out = (tmp_path / "model.sculta").read_text()
+    for needle in ["smooth_add(sphere(0.6, at=(0.5, 0.5, 0.5)), 0.15)", "smooth_cut(cyl(0.3, 2), 0.05)",
+                   "smooth_intersect(sphere(0.7), 0.1)", 'deform("bend", axis=z, angle=60)',
+                   'deform("noise", amount=0.05, scale=0.5, octaves=3, seed=1)', "solidify(0.05)",
+                   "gear(12, module=0.1, h=0.2, bore=0.1)", "thread(0.4, 0.5, 0.1, 5)", "capsule(0.3, 1)",
+                   "nurbs(", "facets(", "loft(", "t=0.05", "ellipse2d(", "offset2d(", "union2d(", "cut2d(",
+                   "inset(top, 0.1, depth=-0.1)", "extrude(top, 0.3)", "grid_on(top", "smooth(50)", "flat()",
+                   "repair()", "decimate(ratio=0.5)", "unwrap(", "vcolor(", "tangents(", "bevel(horizontal",
+                   "ior=1.45, double_sided=true", "def cbore_hole(", "def oring_groove(", "def heatset_boss(",
+                   "def snap_hook(", "def gusset(", "def pip_hinge_leaf(", "def d_shaft(",
+                   "assert grounded(body, z=0)", "assert clearance(g, th) >= 0.1",
+                   "assert slide_clear(hook, rib, dir=x, dist=0.2) >= 0"]:
+        assert needle in out, needle
+    assert out.index("def cbore_hole(") < out.index("blob = ")
+    d = _dsl_module()
+    assert "swing_clear" in d.__all__ and "solidify" in d.__all__
+
+
+@needs_sculta_v070
+def test_dsl_v070_sample_compiles_with_real_sculta(tmp_path):
+    import subprocess, sys
+    (tmp_path / "build.py").write_text(DSL_V070_BUILD)
+    (tmp_path / "sculta_dsl.py").write_text(
+        open(os.path.join(os.path.dirname(__file__), "..", "sculta_gen", "assets", "sculta_dsl.py")).read())
+    r = subprocess.run([sys.executable, "build.py"], cwd=tmp_path, capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    ev = subprocess.run([SCULTA_V070, "eval", "--scene", "--json", "model.sculta"], cwd=tmp_path,
+                        capture_output=True, text=True)
+    data = json.loads(ev.stdout)
+    assert ev.returncode == 0 and data.get("ok") is True, ev.stdout[:500] + ev.stderr[:500]
+    assert all(p.get("watertight") for p in data["parts"].values())
+    # swing_clear contract: a colliding swing fails compilation, a clear one passes
+    base = "body = box(2,2,1, z0=0)\ndoor = box(1.2,0.05,0.8, at=(0.4,-1.03,0.5))\n"
+    (tmp_path / "hit.sculta").write_text(base + 'assert swing_clear(door, body, origin=(-0.2,-1.0,0), axis=z, deg=100) >= 0, "hit"\n')
+    (tmp_path / "clear.sculta").write_text("body = box(2,2,1, z0=0)\ndoor = box(1.2,0.05,0.8, at=(0.4,-1.2,0.5))\n"
+                                           'assert swing_clear(door, body, origin=(-0.2,-1.2,0), axis=z, deg=-60) >= 0\n')
+    assert subprocess.run([SCULTA_V070, "eval", "--scene", "hit.sculta"], cwd=tmp_path, capture_output=True).returncode == 3
+    assert subprocess.run([SCULTA_V070, "eval", "--scene", "clear.sculta"], cwd=tmp_path, capture_output=True).returncode == 0
+
+
+def test_reference_documents_new_features():
+    from sculta_gen.pipeline import DSL_REFERENCE, RIG_INSTRUCTIONS, cheat_sheet
+    ref = cheat_sheet()
+    for needle in ["smooth_add", "smooth_cut", "smooth_intersect", "deform(", "solidify(", "swing_clear", "slide_clear",
+                   "clearance(a, b)", "grounded(", "gear(", "thread(", "capsule(", "nurbs(", "facets(", "ellipse2d(",
+                   "offset2d(", "union2d(", "inset(", "extrude(faces, d)", "grid_on(", "ior=", "double_sided=",
+                   "horizontal", "sharp:<deg>", "seam", "between(a, b)", "boundary", "cbore_hole", "heatset_boss",
+                   "snap_hook", "gusset", "pip_hinge_leaf", "d_shaft", "oring_groove", "repair(", "decimate(",
+                   "features(", "unwrap(", "vcolor(", "tangents(", "loft("]:
+        assert needle in ref, needle
+    assert "smooth_add" in DSL_REFERENCE and "swing_clear" in DSL_REFERENCE
+    assert "swing_clear" in RIG_INSTRUCTIONS and "slide_clear" in RIG_INSTRUCTIONS
+
+
+def _job_with_sculta(jobs, text=LINT_GOOD):
+    jid = "b" * 32
+    d = jobs / jid / "out"
+    d.mkdir(parents=True)
+    (jobs / jid / "job.json").write_text(json.dumps({"job_id": jid, "status": "completed"}))
+    (d / "model.sculta").write_text(text)
+    return jid, d
+
+
+@needs_sculta_v070
+def test_export_and_blueprint_endpoints(client, monkeypatch):
+    c, jobs = client
+    monkeypatch.setenv("SCULTA_BIN", SCULTA_V070)
+    jid, d = _job_with_sculta(jobs)
+    magic = {"stl": None, "step": b"ISO-10303-21", "obj": None, "3mf": b"PK", "usdz": b"PK"}
+    for fmt in ["stl", "step", "3mf", "usdz", "obj"]:
+        r = c.get(f"/jobs/{jid}/export/{fmt}")
+        assert r.status_code == 200, (fmt, r.text[:300])
+        assert r.headers["content-disposition"] == f'attachment; filename="{jid}.{fmt}"'
+        assert len(r.content) > 100
+        if magic[fmt]:
+            assert r.content.startswith(magic[fmt])
+        cached = d / f"model.{fmt}"
+        assert cached.exists()
+        mtime = cached.stat().st_mtime_ns
+        r2 = c.get(f"/jobs/{jid}/export/{fmt.upper()}")
+        assert r2.status_code == 200 and r2.content == r.content
+        assert cached.stat().st_mtime_ns == mtime  # served from cache
+    assert c.get(f"/jobs/{jid}/export/fbx").status_code == 400
+    assert c.get(f"/jobs/{jid}/export/glb").status_code == 400
+    bp = c.get(f"/jobs/{jid}/blueprint.svg")
+    assert bp.status_code == 200 and bp.headers["content-type"].startswith("image/svg+xml")
+    assert b"<svg" in bp.content and (d / "blueprint.svg").exists()
+    assert c.get("/jobs/" + "c" * 32 + "/export/stl").status_code == 404
+    empty = "d" * 32
+    (jobs / empty).mkdir()
+    (jobs / empty / "job.json").write_text(json.dumps({"job_id": empty, "status": "running"}))
+    assert c.get(f"/jobs/{empty}/export/stl").status_code == 404
+    assert c.get(f"/jobs/{empty}/blueprint.svg").status_code == 404
+    assert c.get("/jobs/not-a-job/blueprint.svg").status_code == 404
+
+
+@needs_sculta_v070
+def test_export_relaxed_for_non_strict_models(client, monkeypatch):
+    c, jobs = client
+    monkeypatch.setenv("SCULTA_BIN", SCULTA_V070)
+    jid, d = _job_with_sculta(jobs, LINT_SELF)
+    r = c.get(f"/jobs/{jid}/export/stl")
+    assert r.status_code == 200 and len(r.content) > 100
+
+
+def test_job_metadata_exposes_lint(client):
+    c, jobs = client
+    jid, d = _job_with_sculta(jobs)
+    (d / "metrics.json").write_text(json.dumps({"lint": {"available": True, "summary": "Lint: 2 intersections",
+                                                        "counts": {"PART_INTERSECTION": 2}}}))
+    j = c.get(f"/jobs/{jid}").json()
+    assert j["lint"]["summary"] == "Lint: 2 intersections"
+
+
+def test_cli_export_argument_parsing():
+    from sculta_gen.cli import build_parser, parse_exports
+    a = build_parser().parse_args(["in.png", "--export", "stl,step,svg", "--export", "obj"])
+    assert parse_exports(a.export) == ["stl", "step", "svg", "obj"]
+    assert parse_exports(["STL", ".3mf", "blueprint"]) == ["stl", "3mf", "svg"]
+    assert parse_exports([]) == []
+    with pytest.raises(ValueError):
+        parse_exports(["fbx"])
+
+
+@needs_sculta_v070
+def test_cli_export_writes_files(tmp_path, png, monkeypatch):
+    from sculta_gen import cli
+    monkeypatch.setenv("SCULTA_BIN", SCULTA_V070)
+
+    def fake_generate(image, opts, log=None):
+        os.makedirs(opts.out_dir, exist_ok=True)
+        with open(os.path.join(opts.out_dir, "model.sculta"), "w") as f:
+            f.write(LINT_GOOD)
+        return {"status": "completed", "glb": {}, "lint": {"summary": "Lint: OK"}}
+
+    import sculta_gen.pipeline as pipeline
+    monkeypatch.setattr(pipeline, "generate_model", fake_generate)
+    out = tmp_path / "cliout"
+    rc = cli.main([png, "--provider", "openai", "--model", "gpt-x", "--out", str(out), "--export", "stl,svg",
+                   "--export", "step"])
+    assert rc == 0
+    assert (out / "model.stl").stat().st_size > 100
+    assert (out / "model.step").read_bytes().startswith(b"ISO-10303-21")
+    assert b"<svg" in (out / "blueprint.svg").read_bytes()
+    assert cli.main([png, "--provider", "openai", "--model", "gpt-x", "--export", "fbx"]) == 2
+
+
+def test_dashboard_has_lint_badge_exports_and_floor():
+    html = open(os.path.join(os.path.dirname(__file__), "..", "sculta_gen", "assets", "dashboard.html")).read()
+    assert 'id="dLint"' in html and "renderLint(j)" in html
+    for label in ["GLB", "STL", "STEP", "3MF", "OBJ", "USDZ", "SVG Blueprint"]:
+        assert '"' + label + '"' in html
+    assert "/export/" in html and "/blueprint.svg" in html
+    assert "objects/Reflector.js" in html and "buildStudioFloor" in html

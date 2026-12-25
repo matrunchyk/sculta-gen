@@ -19,7 +19,7 @@ from .providers import get_provider, normalize_provider
 from .rig import apply_rig_to_glb, extract_rig
 from .pricing import cost_breakdown, split_usage
 from .postprocess import DEFAULT_TIMEOUT_S as BLENDER_TIMEOUT_S, blender_version, resolve_blender, run_blender_post
-from .sculta_runner import ScultaRunner
+from .sculta_runner import ScultaRunner, lint_prompt_section, lint_summary, run_lint
 
 INPUT_MODES = ("auto", "single", "multiview")
 
@@ -125,7 +125,8 @@ DSL_REFERENCE = (
     "- group= takes \"name\" or \"parent/child\", or (\"parent/child\", (px,py,pz)) for a group pivot; pivot=(x,y,z) sets a "
     "part pivot. Use plain Python loops, functions, math (sin, cos, pi, polar, linspace are available) for repeated geometry.\n"
     "- Do not call emit(); model.sculta is written automatically. Do not read or write other files, and do not import "
-    "anything except sculta_dsl (and math)."
+    "anything except sculta_dsl (and math).\n"
+    '- v0.7 helpers (each named helper takes the part name first and accepts mat=, pos=, rot=, group=, pivot=, pipes=[...]): smooth_add/smooth_cut/smooth_intersect(name, base, other, r) for C1 filleted watertight booleans; deform(name, source, "bend"|"twist"|"taper"|"shear"|"curve"|"lattice"|"noise", axis=, angle=, factor=, dir=, path=, corners=, amount=, deform_scale=, octaves=, seed=); solidify(name, source, t, offset=, open_top=); gear(name, teeth, module=, h=, bore=), thread(name, r0, r1, pitch, turns), nurbs_tube(name, points, r=), facets(name, points, faces_as_lists), loft(name, [(z, [(x,y),...]), ...], t=); 2D profile expressions ellipse2d, rect2d, circle2d, slot2d, offset2d, union2d, cut2d, intersect2d, fillet2d combined with extrude_profile(name, profile, z0, z1); inset(name, source, faces, amt, depth=), extrude_faces(name, source, faces, d), grid_on(name, source, faces, du, dv); smooth(name, source, angle=), flat(name, source), repair(...), decimate(name, source, ratio=|faces=), unwrap(...), tangents(...), vcolor(...); bevel selectors e.g. bevel=("horizontal", 0.02). define_mat(..., ior=, double_sided=) for glass.\n- Stdlib macros: cbore_hole(...) and oring_groove(...) return cutter expressions (use inside part(..., "... | cut(" + cbore_hole(...) + ")")); heatset_boss(name, ...), snap_hook(name, ...), gusset(name, ...), pip_hinge_leaf(name, ...), d_shaft(name, ...) create parts; the macro definitions are written automatically.\n- Motion/placement contracts (a failing assert makes the script fail to compile and comes back for repair): swing_clear(moving, obstacle, origin=(x,y,z), axis="z", deg=70, message=...), slide_clear(moving, obstacle, dir="x", dist=0.3), clearance(a, b, minimum=0.01), grounded(part, z=0).'
 )
 
 SYSTEM = ("You are an expert 3D modeling agent that writes code in the Sculta-Pipe language (.sculta) for the "
@@ -180,6 +181,11 @@ RIG_INSTRUCTIONS = (
     "on a movable group. Apply pivot(...) ONLY to movable parts/groups, so static repeated parts keep mesh "
     "deduplication. Behind opening doors/hatches/lids, model a simple interior recess or cabin cavity so opening "
     "them does not reveal an empty void. Do NOT invent joints on purely static objects (a rock, statue, mug, ...).\n"
+    "- Optional motion checks (sculta 0.5.0 contracts): you may add `assert swing_clear(moving, obstacle, "
+    "origin=(x, y, z), axis=z, deg=70) >= 0, \"door hits body\"` for a hinged part or `assert "
+    "slide_clear(moving, obstacle, dir=(1, 0, 0), dist=0.3) >= 0` for a sliding part (also `clearance(a, b)` and "
+    "`grounded(part)`), so a door, drawer, boom or bucket that hits the body during its motion fails to compile "
+    "and gets fixed. Only add such asserts when the motion is really meant to be clear.\n"
     "- Put paintable exterior surfaces on dedicated named materials (paint_primary, paint_accent, ...), and lights, "
     "beacons and screens on dedicated named materials with emissive=(r,g,b) and optionally emissive_strength= "
     "(light_headlight, light_brake, beacon_amber, ...). To reuse a named material on another part, repeat its full "
@@ -319,10 +325,10 @@ Fix the error(s) and reply with exactly one {FENCE}sculta code block containing 
 
 
 def prompt_refine(src: str, it_next: int, mode: str, hint: str, builder_mode: str = "sculta",
-                  connectivity: dict | None = None) -> str:
+                  connectivity: dict | None = None, lint: dict | None = None) -> str:
     lang = "python" if builder_mode == "python" else "sculta"
     what = "build.py Python script (using sculta_dsl)" if lang == "python" else ".sculta script"
-    conn = prompt_section(connectivity)
+    conn = prompt_section(connectivity) + lint_prompt_section(lint)
     dsl = ""
     if lang == "python":
         dsl = f"\n=== SCULTA_DSL PYTHON API START ===\n{DSL_REFERENCE}\n=== SCULTA_DSL PYTHON API END ===\n"
@@ -459,7 +465,23 @@ class GenerationError(RuntimeError):
 
 
 OUTPUT_FILES = ("model.glb", "model.sculta", "build.py", "preview_sheet.png", "metrics.json", "rig.json",
-                "model_raw.glb")
+                "model_raw.glb", "lint.json")
+
+
+def _lint_brief(lint: dict | None) -> dict:
+    """Compact lint summary for metrics, job metadata and progress events (no raw JSON)."""
+    lint = lint or {}
+    return {"available": bool(lint.get("available")), "status": lint.get("status", "unavailable"),
+            "clean": lint.get("clean"), "summary": lint.get("summary") or lint_summary(lint),
+            "counts": dict(lint.get("counts") or {}),
+            "issues": [{k: f.get(k) for k in ("code", "part", "severity", "message")}
+                       for f in (lint.get("issues") or [])[:20]],
+            "error": lint.get("error")}
+
+
+def _lint_unavailable_safe() -> dict:
+    return {"available": False, "status": "unavailable", "clean": None, "issues": [], "counts": {},
+            "summary": "Lint: unavailable", "error": "no lint result"}
 
 
 def generate_model(image_path: str, opts: GenOptions,
@@ -571,7 +593,7 @@ def generate_model(image_path: str, opts: GenOptions,
             log(f"{label}: sculta eval FAILED in {dt}s: {(first[0] if first else '')[:300]}")
         return ok_, err_, info_
 
-    best = None  # dict(iteration, script, glb, hero, sheet, response, mode, build, connectivity)
+    best = None  # dict(iteration, script, glb, hero, sheet, response, mode, build, connectivity, lint)
     prev = None
     scratch_root = os.path.join(out, "_build")
 
@@ -622,7 +644,8 @@ def generate_model(image_path: str, opts: GenOptions,
                 system = SYSTEM_PY if prev["mode"] == "python" else SYSTEM
                 messages = [{"role": "user", "content": [
                     {"type": "text", "text": prompt_refine(prev["src"], it, opts.input_mode, opts.prompt,
-                                                           prev["mode"], prev.get("connectivity"))},
+                                                           prev["mode"], prev.get("connectivity"),
+                                                           prev.get("lint"))},
                     {"type": "image", "path": ref},
                     {"type": "image", "path": prev["sheet"]}]}]
 
@@ -704,6 +727,19 @@ def generate_model(image_path: str, opts: GenOptions,
             except Exception as e:  # noqa: BLE001
                 conn = {"status": "error", "error": f"{type(e).__name__}: {e}"[:300]}
             log(f"[iter {it}] {summarize(conn)}")
+            lint = run_lint(spath, runner=runner)
+            try:
+                with open(os.path.join(itdir, f"v{it}_lint.json"), "w") as f:
+                    json.dump(lint, f, indent=2)
+                sub = os.path.join(itdir, f"v{it}")
+                os.makedirs(sub, exist_ok=True)
+                with open(os.path.join(sub, "lint.json"), "w") as f:
+                    json.dump(lint, f, indent=2)
+            except OSError:
+                pass
+            log(f"[iter {it}] {lint_summary(lint)}" + (f" ({lint.get('error')})" if not lint.get("available") else ""))
+            lint_brief = _lint_brief(lint)
+            progress({"iteration": it, "stage": "lint", "lint": lint_brief})
             relaxed = bool(info and info.get("compiled_with") == "--no-strict")
             warns = list((info or {}).get("warnings") or []) if relaxed else []
             with open(os.path.join(itdir, f"v{it}_eval.json"), "w") as f:
@@ -711,7 +747,8 @@ def generate_model(image_path: str, opts: GenOptions,
                            "sheet_rendered": sheet_ok, "strict": not relaxed,
                            "strict_error": (info or {}).get("strict_error") if relaxed else None,
                            "warnings": warns, "glb": stats, "connectivity": conn,
-                           "postprocess": pp}, f, indent=2)
+                           "postprocess": pp, "lint": lint_brief,
+                           "repair": (info or {}).get("repair")}, f, indent=2)
             rec.update({"hero_rendered": hero_ok, "sheet_rendered": sheet_ok,
                         "faces": stats.get("faces"), "parts": stats.get("parts"),
                         "instances": stats.get("instances"),
@@ -725,7 +762,8 @@ def generate_model(image_path: str, opts: GenOptions,
                         "connectivity": {"status": conn.get("status"),
                                          "connected_components": conn.get("connected_components"),
                                          "floating_count": conn.get("floating_count", 0),
-                                         "floating_parts": [f_.get("name") for f_ in conn.get("floating_parts") or []]}})
+                                         "floating_parts": [f_.get("name") for f_ in conn.get("floating_parts") or []]},
+                        "lint": lint_brief, "repair": (info or {}).get("repair")})
             metrics["iterations"].append(rec)
             save()
             log(f"v{it}: compiled (repairs={repairs}) faces={stats.get('faces')} sheet={sheet_ok}")
@@ -734,7 +772,7 @@ def generate_model(image_path: str, opts: GenOptions,
             best = {"iteration": it, "script": spath, "glb": model_glb, "raw_glb": glb,
                     "postprocess": pp, "hero": hero if hero_ok else None,
                     "sheet": sheet if sheet_ok else (hero if hero_ok else None), "response": resp,
-                    "mode": mode, "build": build_py, "connectivity": conn}
+                    "mode": mode, "build": build_py, "connectivity": conn, "lint": lint}
             prev = None
             if best["sheet"]:
                 if mode == "python" and build_py and os.path.exists(build_py):
@@ -743,7 +781,7 @@ def generate_model(image_path: str, opts: GenOptions,
                 else:
                     with open(spath) as f:
                         prev_src = f.read()
-                prev = {"src": prev_src, "sheet": best["sheet"], "mode": mode, "connectivity": conn}
+                prev = {"src": prev_src, "sheet": best["sheet"], "mode": mode, "connectivity": conn, "lint": lint}
 
         if best is None:
             raise GenerationError("no iteration produced a compilable .sculta model")
@@ -771,6 +809,14 @@ def generate_model(image_path: str, opts: GenOptions,
             shutil.copyfile(best["build"], os.path.join(out, "build.py"))
         metrics["builder_used"] = best.get("mode")
         metrics["connectivity"] = best.get("connectivity")
+        final_lint = best.get("lint") or _lint_unavailable_safe()
+        try:
+            with open(os.path.join(out, "lint.json"), "w") as f:
+                json.dump(final_lint, f, indent=2)
+        except OSError:
+            pass
+        metrics["lint"] = _lint_brief(final_lint)
+        log(f"final model: {lint_summary(final_lint)}")
         shutil.rmtree(scratch_root, ignore_errors=True)
         if best["sheet"]:
             shutil.copyfile(best["sheet"], os.path.join(out, "preview_sheet.png"))

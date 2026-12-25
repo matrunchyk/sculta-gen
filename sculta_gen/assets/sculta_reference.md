@@ -85,3 +85,45 @@ posts = inst(_post, at=[(i * 0.5, 0, 0) for i in range(8)])
 - Place parts by computing coordinates explicitly; parts that should touch must share coordinates at the joint.
 - To lay a cylinder along X or Y, use `axis=x` / `axis=y` (or `rot`).
 - For a side-view profile drawn in the XZ plane (points `(x, z)`) with thickness along Y: write it as `extrude2d([(x, z), ...], 0, thickness)` and then `| rot(90, 0, 0)`. After that rotation the profile's second coordinate becomes Z and the extrusion runs along -Y (bbox y from -thickness to 0); `move()` it afterwards to center it.
+
+## More primitives, curves and 2D sketches
+- `capsule(r, h)` — capsule of radius r and total height h (rounded ends), centered; accepts `axis=`, `at=`, `z0=`.
+- `gear(teeth, module=1.0, h=1.0, pressure_angle=20, bore=0)` — involute spur gear, tooth 0 on +X. Meshing pair: center distance `module*(z1+z2)/2`; rotate the second gear by `180/z2` degrees when z2 is even.
+- `thread(r0, r1, pitch, turns)` — helical screw thread solid (r0 minor radius, r1 major radius).
+- `nurbs([(x,y,z), ...], degree=3, segs=32, weights=)` — NURBS 3D path for `tube()`, `sweep()` or `deform("curve", path=...)`.
+- `facets(points, faces, t=, offset=0, tags=)` — polyhedron from 3D corners and face index LISTS, e.g. `facets([(0,0,0),(1,0,0),(0,1,0),(0,0,1)], [[0,2,1],[0,1,3],[1,2,3],[2,0,3]])`. Faces must be lists (`[...]`), not tuples; keep winding consistent.
+- `loft([(z, [(x,y), ...]), ...], segs=24, t=0)` — `t=` > 0 makes a hollow loft with wall thickness t.
+- 2D: `ellipse2d(rx, ry, at=, segs=)`, `offset2d(d, join="miter"|"round", segs=)`, `union2d(b)`, `cut2d(b)`, `intersect2d(b)`; e.g. `rect2d(2, 1) | union2d(circle2d(0.8, at=(1, 0))) | cut2d(slot2d(0.5, 0.2)) | extrude2d(0, 0.3)`.
+
+## Smooth booleans, deformations, face ops
+- Smooth (C1 filleted, watertight) booleans: `a | smooth_add(b, r)`, `a | smooth_cut(b, r)`, `a | smooth_intersect(b, r)` — r is the fillet radius at the junction. Use them for organic blends (limbs into a torso, handles into a body). They are slower and denser than `add`/`cut`.
+- `solidify(t, offset=-1.0, open_top=false)` — vertex-normal offset shell, safe on curved/concave shapes.
+- `deform("bend"|"twist"|"taper", axis=x|y|z, angle=, factor=, subdivs=)`, `deform("shear", axis=z, factor=|angle=, dir=x|-x|y|-y|z|-z)`, `deform("curve", path=[(x,y,z),...]|bezier(...)|nurbs(...), axis=)`, `deform("lattice", corners=[8 points in bit order 000,100,010,110,001,101,011,111])`, `deform("noise", amount=, scale=, octaves=, seed=)`.
+- Face ops: `inset(faces, amt, depth=0)`, `extrude(faces, d)`, `grid_on(faces, du=, dv=, w=0.05, d=0.1)`; faces: `top|bottom|front|back|left|right|sides|all`.
+- Bevel edge selectors: `vertical`, `horizontal`, `top_rim`, `bottom_rim`, `outer_rim`, `sharp`, `sharp:<deg>` (quoted, e.g. `bevel("sharp:30", 0.02)`), `seam` (boolean seam edges), `between(a, b)` (e.g. `between(top, sides)`), `boundary` (open boundary edges), `all`. A selector that matches no edge is an error.
+
+## Materials, shading and mesh ops
+- `mat(name, color=, metallic=, roughness=, alpha=, transmission=, ior=1.5, double_sided=false, emissive=, emissive_strength=)` — `ior=` for glass refraction, `double_sided=` for thin sheets.
+- `smooth(angle=35)` auto-smooth normals; `flat()` flat shading.
+- `repair(weld_tol=0.0, fill_holes=true, fix_winding=true)` heals a mesh; `decimate(ratio=0.5)` or `decimate(faces=N)` reduces faces and keeps it watertight.
+- `unwrap(angle=45, margin=0.01)` UV unwrap; `tangents(mode="mikk"|"radial")`; `vcolor(color=|low=/high=|ramp=, axis=z, ...)` bakes vertex colors. `features(part)` returns CAD facts (use in `assert`/expressions, not as a pipe op).
+
+## Spatial and motion checks (contracts)
+`assert <expr> [, "message"]` fails compilation (invariant violation) when false, so a bad placement is reported back for repair.
+- `assert grounded(part, z=0, tol=1e-4)` — part rests on z.
+- `assert clearance(a, b) >= 0.01` — surface distance between two parts.
+- `assert swing_clear(moving, obstacle, origin=(x,y,z), axis=z, deg=70, steps=24, tol=0) >= 0, "door hits body"` — rotates `moving` around the hinge and returns the minimum clearance (negative = collision).
+- `assert slide_clear(moving, obstacle, dir=(1,0,0), dist=0.3, steps=24, tol=0) >= 0` — same for a sliding part (drawer, telescopic boom). `dir` may be `x`, `y`, `z` or a vector.
+Use these for rigged doors, lids, drawers, booms and buckets that must move without hitting the body.
+
+## Standard-library macros (define once at the top, then call)
+```sculta
+def cbore_hole(r_thru, r_head, depth_head, h_total, eps=0.5) = cyl(r_thru, h_total + 2*eps, z0=-eps) | add(cyl(r_head, depth_head + 2*eps, z0=h_total - depth_head))
+def heatset_boss(r_od, r_insert, h, depth_insert) = cyl(r_od, h, z0=0) | cut(cyl(r_insert, depth_insert + 1, z0=h - depth_insert))
+def snap_hook(len, w, t, barb, lip=1.5) = extrude2d([(0, 0), (len + lip, 0), (len + lip, t), (len, t + barb), (len, t), (0, t)], -w/2, w/2) | rot(90, 0, 0)
+def gusset(len, h, t) = extrude2d([(0, 0), (len, 0), (0, h)], -t/2, t/2) | rot(90, 0, 0)
+def pip_hinge_leaf(r_pin, gap, wall, w_knuckle, l_leaf, t_leaf) = circle2d(r_pin + gap + wall) | union2d(rect2d(l_leaf, t_leaf, at=(r_pin + gap + wall*0.5 + l_leaf/2, 0))) | cut2d(circle2d(r_pin + gap)) | extrude2d(-w_knuckle/2, w_knuckle/2) | rot(0, 90, 0)
+def d_shaft(r, flat_depth, h) = circle2d(r) | cut2d(rect2d(2*r, 2*r, at=(2*r - flat_depth, 0))) | extrude2d(0, h)
+def oring_groove(r_id, width, depth, z0=0) = pipe(r_id + width, r_id, depth, z0=z0)
+```
+`cbore_hole(...)` and `oring_groove(...)` are cutters: `plate | cut(cbore_hole(0.15, 0.3, 0.15, 0.5))`.

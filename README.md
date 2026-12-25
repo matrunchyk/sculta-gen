@@ -20,6 +20,10 @@
 
 - **Parametric Python CAD builder.** The model writes a concise `build.py` on top of the `sculta_dsl` helper library (`box`, `cyl`, `rivets`, `line_array`, `ring_array`, `track_loop`, `mirror_x`, `group`, `pivot`, ...), which generates the `.sculta` script. It runs in a sandboxed subprocess (`python -I`, stripped environment without API keys, 15 s timeout, 4 MB output cap); build and compile errors go back to the model for up to `--max-repairs` fixes (default 3).
 - **Floating-part connectivity check.** After every iteration the compiled GLB is analysed in world space (including nested groups, pivots and instances). Disconnected parts are reported with their nearest part, gap and Sculta Z-up coordinates, and fed into the next refinement iteration.
+- **Sculta lint.** Every compiled iteration also runs `sculta lint --scene --json`, which reports part intersections, self-intersections, thin walls, floating shells and grazing contacts. Results are saved as `iterations/vN_lint.json` and `lint.json`; actionable findings are fed into the next refinement prompt, and the dashboard shows a `Lint: OK` / `Lint: N intersections` badge next to the connectivity badge.
+- **Expanded sculta 0.5.0 language coverage.** The cheat sheet and `sculta_dsl` cover smooth booleans (`smooth_add`, `smooth_cut`, `smooth_intersect`), `deform` / `solidify`, `gear`, `thread`, `capsule`, `nurbs`, `facets`, 2D booleans, face ops, `ior=` / `double_sided=`, bevel selectors, stdlib macros, mesh ops (`repair`, `decimate`, `unwrap`, `vcolor`, `tangents`) and motion contracts (`swing_clear`, `slide_clear`, `clearance`, `grounded`).
+- **CAD and 3D-print exports.** STL, STEP, 3MF, USDZ and OBJ plus a 3-view SVG blueprint with callouts, generated on demand from `model.sculta` (HTTP API, CLI `--export`, dashboard download chips).
+- **Mesh repair fallback.** When strict compilation fails on a geometry invariant, the relaxed `--no-strict` GLB is passed through `sculta convert --repair` when that keeps the node names and does not worsen the mesh.
 - **Headless Blender 4.2 LTS post-processing.** Per object, without joining meshes: cleanup, adaptive bevels, smooth shading by angle (37°) with weighted normals, and PBR polish for glass, `paint_*` clearcoat, metals, rubber and emissive parts. Cycles CPU + OpenImageDenoise renders the 2×2 studio sheet that the VLM compares against the input on iterations 2..N.
 - **Three.js game-ready output.** `model.glb` keeps its node hierarchy and pivots and carries `extras.game` / `extras.tags`; `rig.json` describes movable parts, lights and paintable materials.
 - **CLI, HTTP API and live dashboard.** FastAPI service with a background job pool, WebSocket live updates, and an optional 3-page dashboard (Jobs, Job detail with a Three.js studio viewer and Rig Controls, Settings).
@@ -32,8 +36,10 @@ flowchart LR
     B --> C[build.py<br/>sandboxed Python]
     C --> D[sculta eval<br/>raw.glb]
     D --> E[Connectivity check<br/>floating parts]
+    D --> L[sculta lint<br/>intersections / thin walls]
     D --> F[Blender 4.2 LTS<br/>bevel / normals / PBR / Cycles sheet]
     E -. floating-part report .-> B
+    L -. lint findings .-> B
     F -. studio sheet .-> B
     F --> G[Three.js rig<br/>extras.game + rig.json]
     G --> H[model.glb + rig.json]
@@ -92,7 +98,9 @@ curl -s -o model.glb http://localhost:8000/jobs/<job_id>/files/model.glb
 | `preview_sheet.png` | 4-view render of the final model |
 | `metrics.json` | Provider, model, iterations, repairs, token usage, estimated USD cost, wall time, GLB stats, connectivity and post-process stats |
 | `input_normalized.png` | Normalized input sent to the model |
-| `iterations/` | Per-iteration scripts, GLBs, renders, eval JSON and repair attempts |
+| `lint.json` | `sculta lint --scene --json` report of the final model (findings, contacts with `min_distance`, counts, summary) |
+| `iterations/` | Per-iteration scripts, GLBs, renders, eval JSON, lint JSON (`vN_lint.json`, `vN/lint.json`) and repair attempts |
+| `model.stl`, `model.step`, `model.3mf`, `model.usdz`, `model.obj`, `blueprint.svg` | Extra exports written by CLI `--export` (the API generates and caches them on demand) |
 
 ## Dashboard and renders
 
@@ -151,6 +159,7 @@ Blender post-processing keeps every object name, parent/child hierarchy and pivo
 | Repairs | `--max-repairs` | `max_repairs` | Auto-repair attempts per iteration (default 3) |
 | Input mode | `--input-mode auto\|single\|multiview` | `input_mode` | How to read the input image |
 | Other | `--prompt`, `--effort`, `--max-tokens`, `--max-image-size`, `--build-timeout`, `--blender-bin` | `prompt`, `effort`, `max_tokens`, `max_image_size` | Text hint, reasoning effort, token cap, input long edge (default 1600), `build.py` timeout (default 15 s) |
+| Extra exports | `--export stl,step,svg` or repeated `--export stl --export svg` | `GET /jobs/{job_id}/export/{fmt}`, `GET /jobs/{job_id}/blueprint.svg` | CLI writes `model.<fmt>` / `blueprint.svg` next to `model.glb`. Formats: `stl`, `step`, `3mf`, `usdz`, `obj`, `svg` |
 
 If Blender is missing or a Blender pass fails, the job logs a warning and falls back to the raw sculta output; it never fails because of Blender.
 
@@ -161,9 +170,11 @@ If Blender is missing or a Blender pass fails, the job logs a warning and falls 
 | `GET /health` | Status, versions, configured providers (which have a key), dashboard, workers, Blender info |
 | `POST /jobs` | Multipart: `image`, `provider`, `model`, optional `iters`, `prompt`, `input_mode`, `effort`, `max_tokens`, `max_repairs`, `max_image_size`, `builder_mode`, `postprocess`. Returns `202` + `job_id` |
 | `GET /jobs` | Recent jobs |
-| `GET /jobs/{job_id}` | Status, iteration/stage, error, metrics, download URLs, builder mode, connectivity and post-process reports |
+| `GET /jobs/{job_id}` | Status, iteration/stage, error, metrics, download URLs, builder mode, connectivity, lint and post-process reports |
 | `WS /ws` | Live `job_update` and `job_log` events; `/ws?job_id=<id>` limits events to one job |
-| `GET /jobs/{job_id}/files/{filename}` | `model.glb`, `model_raw.glb`, `rig.json`, `build.py`, `model.sculta`, `preview_sheet.png`, `metrics.json`, `input_normalized.png` |
+| `GET /jobs/{job_id}/files/{filename}` | `model.glb`, `model_raw.glb`, `rig.json`, `build.py`, `model.sculta`, `preview_sheet.png`, `metrics.json`, `input_normalized.png`, `lint.json` |
+| `GET /jobs/{job_id}/export/{fmt}` | Download the finished model as `stl`, `step`, `3mf`, `usdz` or `obj` (`Content-Disposition: attachment; filename="<job_id>.<fmt>"`). Generated from `model.sculta` on first request and cached. `400` for another format, `404` if the job or `model.sculta` is missing |
+| `GET /jobs/{job_id}/blueprint.svg` | 3-view orthographic SVG blueprint with bore callouts (`sculta draw --scene --callouts`), generated on demand and cached |
 | `GET /jobs/{job_id}/build.py` | Final `build.py` (`404` if the job did not use the Python builder) |
 | `GET /jobs/{job_id}/log` | `job.log` as plain text (last 256 KiB) |
 | `GET /jobs/{job_id}/iterations` | Per-iteration list with sheet/hero URLs, eval stats and repairs |
@@ -205,3 +216,7 @@ To push to `main` without releasing, add `[skip release]`, `[no-release]` or `[n
 
 - `--effort` maps to OpenAI `reasoning_effort`, Anthropic `output_config.effort`, and Gemini `thinkingConfig.thinkingLevel` (or `thinkingBudget` if given as an integer).
 - The service and dashboard have no authentication of their own. Expose them only on a trusted network or behind an authenticating proxy.
+
+## License
+
+`sculta-gen` itself is licensed under the MIT License (see [LICENSE](LICENSE)). The Docker image bundles external `sculta` and `Blender` binaries, which are licensed under GPL-3.0-or-later.

@@ -20,7 +20,7 @@ from . import __version__
 from .pipeline import GenOptions, INPUT_MODES, generate_model
 from .postprocess import blender_concurrency, blender_threads, blender_version, parse_bool, resolve_blender
 from .providers import PROVIDERS, configured_providers, normalize_provider
-from .sculta_runner import ScultaNotFound, resolve_sculta, sculta_version
+from .sculta_runner import EXPORT_FORMATS, ScultaNotFound, draw_blueprint, export_model, resolve_sculta, sculta_version
 
 ALLOWED_FILES = {
     "model.glb": "model/gltf-binary",
@@ -31,6 +31,7 @@ ALLOWED_FILES = {
     "rig.json": "application/json",
     "build.py": "text/x-python; charset=utf-8",
     "model_raw.glb": "model/gltf-binary",
+    "lint.json": "application/json",
 }
 JOB_ID_RE = re.compile(r"^[0-9a-f]{32}$")
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp"}
@@ -160,6 +161,7 @@ def _public(job: dict) -> dict:
     out["builder_mode"] = job.get("builder_mode") or ((metrics or {}).get("builder_mode")) or "python"
     out["builder_used"] = (metrics or {}).get("builder_used")
     out["connectivity"] = (metrics or {}).get("connectivity")
+    out["lint"] = job.get("lint") or (metrics or {}).get("lint")
     pp = job.get("postprocess")
     if metrics is not None and isinstance(metrics.get("postprocess"), bool):
         pp = metrics.get("postprocess")
@@ -226,7 +228,10 @@ def _run_job(job_id: str, image_path: str, opts: GenOptions, d: str) -> None:
         f"input_mode={opts.input_mode} effort={opts.effort or 'default'}")
 
     def progress(p: dict):
-        _update_job(d, iteration=p.get("iteration"), stage=p.get("stage"))
+        changes = {"iteration": p.get("iteration"), "stage": p.get("stage")}
+        if "lint" in p:
+            changes["lint"] = p["lint"]
+        _update_job(d, **changes)
 
     try:
         m = generate_model(image_path, opts, progress=progress, log=log)
@@ -432,6 +437,58 @@ def create_app(jobs_root: str | None = None, workers: int | None = None, dashboa
     def dashboard_job_ui(job_id: str):
         # the SPA resolves the job client-side (and shows "job not found" itself)
         return _dashboard_response()
+
+    _export_locks: dict[str, threading.Lock] = {}
+    _export_locks_guard = threading.Lock()
+
+    def _export_lock(key: str) -> threading.Lock:
+        with _export_locks_guard:
+            lk = _export_locks.get(key)
+            if lk is None:
+                lk = _export_locks[key] = threading.Lock()
+            return lk
+
+    def _job_sculta(d: str) -> str:
+        p = _safe_path(d, "out", "model.sculta")
+        if not p or not os.path.isfile(p):
+            raise HTTPException(status_code=404, detail="model.sculta not available (job not completed?)")
+        return p
+
+    def _cached_generate(d: str, target_name: str, make) -> str:
+        """Return out/<target_name>, generating it from model.sculta on first request (cached afterwards)."""
+        src = _job_sculta(d)
+        target = _safe_path(d, "out", target_name)
+        if not target:
+            raise HTTPException(status_code=404, detail="file not available")
+        with _export_lock(target):
+            if os.path.isfile(target) and os.path.getsize(target) > 0 and os.path.getmtime(target) >= os.path.getmtime(src):
+                return target
+            try:
+                runner_bin = resolve_sculta(None)
+            except ScultaNotFound as e:
+                raise HTTPException(status_code=503, detail=str(e)) from None
+            ok, err = make(src, target, runner_bin)
+            if not ok or not os.path.isfile(target) or os.path.getsize(target) == 0:
+                raise HTTPException(status_code=500, detail=("export failed: " + (err or "unknown error"))[:1000])
+        return target
+
+    @app.get("/jobs/{job_id}/export/{fmt}")
+    def export_job(job_id: str, fmt: str):
+        d = _job_dir(job_id)
+        f = (fmt or "").lower()
+        if f not in EXPORT_FORMATS:
+            raise HTTPException(status_code=400, detail="unsupported format; use one of: " + ", ".join(EXPORT_FORMATS))
+        path = _cached_generate(d, f"model.{f}", lambda src, dst, b: export_model(src, dst, f, binary=b))
+        return FileResponse(path, media_type=EXPORT_FORMATS[f], filename=f"{job_id}.{f}",
+                            headers={"Content-Disposition": f'attachment; filename="{job_id}.{f}"'})
+
+    @app.get("/jobs/{job_id}/blueprint.svg")
+    def blueprint_job(job_id: str):
+        d = _job_dir(job_id)
+        path = _cached_generate(d, "blueprint.svg",
+                                lambda src, dst, b: draw_blueprint(src, dst, callouts=True, binary=b))
+        return FileResponse(path, media_type="image/svg+xml",
+                            headers={"Content-Disposition": f'inline; filename="{job_id}.svg"'})
 
     @app.get("/jobs/{job_id}/iterations")
     def list_iterations(job_id: str):

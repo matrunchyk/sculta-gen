@@ -35,7 +35,7 @@ Key optional fields:
 
 ## Poll Status or Stream Live Events
 - WebSocket (preferred): `ws://localhost:8000/ws?job_id=<id>`
-- REST status: `GET /jobs/<id>` (includes `status`, `connectivity`, `postprocess_stats`, `cost_usd`, `has_build_py`).
+- REST status: `GET /jobs/<id>` (includes `status`, `connectivity`, `lint`, `postprocess_stats`, `cost_usd`, `has_build_py`).
 - Live log: `GET /jobs/<id>/log`
 
 ## Download Outputs
@@ -44,11 +44,14 @@ Key optional fields:
 - `GET /jobs/<id>/model_raw.glb` — pre-Blender raw `sculta` `.glb` (when `postprocess=true`).
 - `GET /jobs/<id>/build.py` — parametric Python source that generated `model.sculta`.
 - `GET /jobs/<id>/preview_sheet.png` — 2×2 studio render sheet.
-- `GET /jobs/<id>/metrics.json` — token usage, per-iteration USD cost, connectivity, and Blender timing stats.
+- `GET /jobs/<id>/metrics.json` — token usage, per-iteration USD cost, connectivity, lint, and Blender timing stats.
+- `GET /jobs/<id>/files/lint.json` — `sculta lint --scene` report of the final model.
+- `GET /jobs/<id>/export/<fmt>` — `stl`, `step`, `3mf`, `usdz` or `obj` export generated from `model.sculta` on demand.
+- `GET /jobs/<id>/blueprint.svg` — 3-view SVG blueprint with callouts.
 
 ## One-Shot CLI Mode
 ```bash
 docker run --rm -v "$PWD:/work" -e OPENAI_API_KEY="$OPENAI_API_KEY" \
   matrunchyk/sculta-gen:latest /work/ref.png --out /work/out --provider openai --model gpt-5.4
 ```
-Pass `--no-postprocess` to skip Blender or `--raw-sculta` to skip Python builder mode.
+Pass `--no-postprocess` to skip Blender or `--raw-sculta` to skip Python builder mode. Add `--export stl,step,3mf,usdz,obj,svg` (comma-separated or repeated) to also write those formats into the output directory.
