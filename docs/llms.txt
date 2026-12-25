@@ -1,0 +1,33 @@
+# sculta-gen
+
+> Image-to-3D GLB generator using parametric Python CAD (sculta 0.5.1), headless Blender PBR & Cycles renders, Three.js rigging (rig.json), zero-API-cost CLI subscription bridges (codex, claude, agent), and distributed WebSocket pull workers (sculta-gen connect). 100% CPU-only.
+
+Canonical docs: https://matrunchyk.github.io/sculta-gen/
+Repository: https://github.com/matrunchyk/sculta-gen
+Docker Hub: https://hub.docker.com/r/matrunchyk/sculta-gen
+Latest release: v0.11.1
+
+## Documentation
+
+- [Home & Architecture](https://matrunchyk.github.io/sculta-gen/): Overview, 3-mode Mermaid diagram, and demo media.
+- [Getting Started](https://matrunchyk.github.io/sculta-gen/getting-started/): 30-second Docker Quickstart, native install, first generation, and output files.
+- [Subscriptions & connect](https://matrunchyk.github.io/sculta-gen/subscriptions-and-connect/): Local host bridge (`sculta-gen bridge`), native `--provider cli`, and friend-assisted distributed workers (`sculta-gen connect`) with least-loaded routing and per-worker 429 cooldown isolation.
+- [Job Pool & Dashboard](https://matrunchyk.github.io/sculta-gen/job-pool-and-dashboard/): Persistent `paused`/`queued` pool, multi-file upload, restart survival, auto-pause on 429, and Three.js dashboard.
+- [Recipes & Q&A](https://matrunchyk.github.io/sculta-gen/recipes-and-qa/): Simple to complex configs (single API key, Mac M4 bridge, 30+ batch pool, 1 friend with codex+claude as separate processes, multiple friends over ngrok, Ollama/LM Studio, security, troubleshooting).
+- [API & WebSocket Reference](https://matrunchyk.github.io/sculta-gen/api-reference/): Complete HTTP API, `POST /jobs` multipart fields, `WS /ws`, `WS /ws/worker`, and bridge `/v1/chat/completions`.
+- [Configuration](https://matrunchyk.github.io/sculta-gen/configuration/): Canonical `SCULTA_GEN_*` environment variables, upstream `SCULTA_BIN`/`SCULTA_REPO`/`SCULTA_REF`, and standard provider variables.
+- [AI Agents](https://matrunchyk.github.io/sculta-gen/agents/): Machine-readable guidance and invariants.
+
+## Repository Files for Agents
+
+- [AGENTS.md](https://github.com/matrunchyk/sculta-gen/blob/main/AGENTS.md): Architecture, invariants, and release workflow.
+- [SKILL.md](https://github.com/matrunchyk/sculta-gen/blob/main/SKILL.md): Operational playbook for agents driving sculta-gen.
+- [CONTRIBUTING.md](https://github.com/matrunchyk/sculta-gen/blob/main/CONTRIBUTING.md): Development setup and codebase map.
+
+## Quick Facts
+
+- Providers: `openai`, `anthropic`, `gemini`, `openai-compat`, `cli`, `worker`.
+- CLI backends: `codex`, `claude` (`claude-code`), `agent` (`cursor-agent`, `grok`).
+- Env prefix: `SCULTA_GEN_*` only (no legacy `SCULTA_*` aliases; `SCULTA_BIN`, `SCULTA_REPO`, `SCULTA_REF` belong to upstream `sculta`).
+- Auth: `SCULTA_GEN_AUTH_TOKEN` protects `/jobs*`, `/queue*`, `/workers*`, `WS /ws`, `WS /ws/worker` via `Authorization: Bearer`, `X-API-Key`, or `?token=`. `GET /health` and `GET /dashboard*` HTML remain public without exposing secrets.
+- Outputs: `model.glb`, `model_raw.glb`, `rig.json`, `build.py`, `model.sculta`, `preview_sheet.png`, `metrics.json`, `lint.json`, plus cached exports `stl`, `step`, `3mf`, `usdz`, `obj`, and `blueprint.svg`.
