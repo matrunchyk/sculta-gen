@@ -1,5 +1,11 @@
 # Release Notes
 
+## v0.11.4 (2026-12-25)
+
+### Fixes
+
+- align WorkerProvider.generate signature with pipeline and BaseProvider (6657d50)
+
 ## v0.11.3 (2026-12-25)
 
 ### Fixes
