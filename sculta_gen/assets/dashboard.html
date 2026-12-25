@@ -289,7 +289,7 @@
   <a class="brand" href="/dashboard" data-link><span class="logo"></span>sculta-gen <span class="ver" id="appver">v0.3.0</span></a>
   <nav class="tabs-nav">
     <a href="/dashboard" data-link data-nav="jobs">Jobs</a>
-    <a href="/dashboard/settings" data-link data-nav="settings">Settings</a>
+    <a href="/dashboard/settings" data-link data-nav="settings" id="settingsNav" hidden>Settings</a>
     <a href="#" id="tokensBtn" hidden>Tokens</a>
   </nav>
   <div class="spacer"></div>
@@ -576,7 +576,7 @@
   var state = {
     health: null, authRequired: false, jobs: [], workers: [], workersSummary: null,
     timer: null, route: null, jobId: null, detail: null,
-    filterStatus: "all", filterProv: "all", me: null, workerOnly: false, canMutate: true, isAdmin: true,
+    filterStatus: "all", filterProv: "all", me: null, workerOnly: false, canMutate: true, isAdmin: false,
     file: null, files: [], previewUrl: null, queue: null, tab: "compare", mvState: "idle",
     shownInput: "", shownSheet: "", shownGlb: "",
     iterations: [], iterSel: null, iterKind: "sheet", iterSig: "",
@@ -683,8 +683,24 @@
   });
   window.addEventListener("popstate", render);
 
+  function isSettingsHash() {
+    var h = (location.hash || "").toLowerCase();
+    return h === "#settings" || h === "#/settings";
+  }
+  function applySettingsVisibility() {
+    var nav = $("settingsNav");
+    if (nav) nav.hidden = !state.isAdmin;
+    var md = $("modalDefaults");
+    var link = md && md.querySelector('a[href="/dashboard/settings"]');
+    if (link) link.hidden = !state.isAdmin;
+  }
   function render() {
     var r = parseRoute();
+    // Settings is admin-only: non-admin tokens are sent back to Jobs.
+    if ((r.page === "settings" || isSettingsHash()) && !state.isAdmin) {
+      history.replaceState({}, "", "/dashboard");
+      r = { page: "jobs" };
+    }
     var changed = !state.route || state.route.page !== r.page || state.route.id !== r.id;
     state.route = r;
     $("pageJobs").hidden = r.page !== "jobs";
@@ -717,6 +733,8 @@
     document.body.classList.toggle("readonly", !state.canMutate);
     var tb = $("tokensBtn");
     if (tb) tb.hidden = !state.isAdmin;
+    applySettingsVisibility();
+    if (state.route && ((!state.isAdmin && (state.route.page === "settings" || isSettingsHash())) || (state.isAdmin && isSettingsHash()))) render();
     if (state.workerOnly) {
       if (live.ws) { live.gen++; try { live.ws.close(); } catch (e) {} live.ws = null; }
       showAuthOverlay(WORKER_ONLY_MSG);
@@ -1165,7 +1183,7 @@
     var saved = false; try { saved = !!localStorage.getItem(SETTINGS_KEY); } catch (e) {}
     $("modalDefaults").innerHTML = "";
     $("modalDefaults").appendChild(document.createTextNode(saved ? "Pre-filled from your saved Settings defaults. " : "Pre-filled with default settings. "));
-    var a = el("a", null, "Change defaults"); a.href = "/dashboard/settings"; a.setAttribute("data-link", "");
+    var a = el("a", null, "Change defaults"); a.href = "/dashboard/settings"; a.setAttribute("data-link", ""); a.hidden = !state.isAdmin;
     $("modalDefaults").appendChild(a);
     formMsg("", "");
     $("modal").hidden = false;
