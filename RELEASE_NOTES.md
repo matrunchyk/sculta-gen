@@ -1,5 +1,11 @@
 # Release Notes
 
+## v0.9.3 (2026-12-25)
+
+### Fixes
+
+- **ci:** pass -R repository flag to gh release in merge job (ffffe98)
+
 ## v0.9.2 (2026-12-25)
 
 ### Fixes
