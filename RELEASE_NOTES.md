@@ -1,5 +1,11 @@
 # Release Notes
 
+## v0.9.2 (2026-12-25)
+
+### Fixes
+
+- use jq for multi-arch manifest check and keep Cycles OIDN fallback reliable (eb25b62)
+
 ## v0.9.1 (2026-12-25)
 
 ### Fixes
