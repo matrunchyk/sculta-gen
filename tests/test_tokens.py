@@ -220,7 +220,8 @@ def _submit_paused_job(client: TestClient, tok: str) -> str:
     return r.json()["job_id"]
 
 
-def test_submit_token_scope_matrix(secured):
+def test_submit_token_scope_matrix(secured, monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key-not-real")
     client, toks = secured
     _rec, sb = toks["submit"]
     jid = _submit_paused_job(client, sb)
