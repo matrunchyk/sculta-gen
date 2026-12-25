@@ -4,10 +4,11 @@ from .base import BaseProvider, ProviderError, ProviderResult, RateLimitError
 from .cli_provider import CLIProvider
 from .gemini_provider import GeminiProvider
 from .openai_provider import OpenAICompatProvider, OpenAIProvider
+from .worker_provider import WorkerProvider
 
 # Keep PROVIDERS as the core 3 cloud API providers for /health backwards compatibility.
 PROVIDERS = {"openai": OpenAIProvider, "anthropic": AnthropicProvider, "gemini": GeminiProvider}
-EXTRA_PROVIDERS = {"openai-compat": OpenAICompatProvider, "cli": CLIProvider}
+EXTRA_PROVIDERS = {"openai-compat": OpenAICompatProvider, "cli": CLIProvider, "worker": WorkerProvider}
 ALL_PROVIDERS = {**PROVIDERS, **EXTRA_PROVIDERS}
 ALIASES = {"claude": "anthropic", "google": "gemini", "openai_compat": "openai-compat"}
 

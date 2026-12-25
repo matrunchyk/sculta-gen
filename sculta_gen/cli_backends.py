@@ -541,12 +541,15 @@ def run_cli_backend(
     default_backend: str = "codex",
     on_chunk: Callable[[str], None] | None = None,
     bin_path: str | None = None,
+    cancel_event: threading.Event | None = None,
 ) -> CLIResult:
     """Execute one headless turn against codex, claude, or agent and stream text deltas."""
     backend, model = parse_model_spec(model_spec, default_backend=default_backend)
     exe = bin_path or resolve_backend_bin(backend)
     if not exe:
         raise CLIBackendError(f"CLI backend {backend!r} is not installed on PATH", backend=backend)
+    if cancel_event and cancel_event.is_set():
+        raise CLIBackendError(f"{backend} CLI cancelled", backend=backend)
 
     t0 = time.time()
     tmpdir = tempfile.mkdtemp(prefix="sculta_cli_")
@@ -608,6 +611,8 @@ def run_cli_backend(
         }
 
         timed_out = False
+        cancelled = False
+        stop_watch = threading.Event()
 
         def _killer() -> None:
             nonlocal timed_out
@@ -617,20 +622,45 @@ def run_cli_backend(
             except OSError:
                 pass
 
+        def _cancel_watcher() -> None:
+            nonlocal cancelled
+            assert cancel_event is not None
+            while not stop_watch.wait(0.1):
+                if cancel_event.is_set():
+                    cancelled = True
+                    try:
+                        proc.kill()
+                    except OSError:
+                        pass
+                    return
+
         timer = threading.Timer(float(timeout), _killer) if timeout and timeout > 0 else None
+        cancel_thread = threading.Thread(target=_cancel_watcher, daemon=True) if cancel_event is not None else None
         if timer:
             timer.start()
+        if cancel_thread:
+            cancel_thread.start()
         try:
             assert proc.stdout is not None
             for line in proc.stdout:
+                if cancel_event is not None and cancel_event.is_set():
+                    cancelled = True
+                    try:
+                        proc.kill()
+                    except OSError:
+                        pass
+                    break
                 if backend == "codex":
                     parse_codex_line(line, chunks, state, on_chunk=on_chunk)
                 else:
                     parse_stream_json_line(line, chunks, state, on_chunk=on_chunk)
             proc.wait()
         finally:
+            stop_watch.set()
             if timer:
                 timer.cancel()
+            if cancel_thread:
+                cancel_thread.join(timeout=1.0)
             stderr_thread.join(timeout=2.0)
 
         stderr_text = "\n".join(stderr_lines).strip()
@@ -650,6 +680,9 @@ def run_cli_backend(
             text = "\n".join(state["raw_lines"]).strip()
 
         diag = "\n".join(part for part in ("; ".join(state["errors"]), stderr_text) if part).strip()
+
+        if cancelled or (cancel_event is not None and cancel_event.is_set()):
+            raise CLIBackendError(f"{backend} CLI cancelled", backend=backend)
 
         if timed_out:
             raise CLIBackendError(f"{backend} CLI timed out after {timeout}s", backend=backend)

@@ -1,4 +1,4 @@
-"""sculta-gen command-line entrypoint (CLI generation, --serve, and bridge)."""
+"""sculta-gen command-line entrypoint (CLI generation, --serve, bridge, and connect)."""
 from __future__ import annotations
 
 import argparse
@@ -58,14 +58,38 @@ def build_bridge_parser() -> argparse.ArgumentParser:
     return p
 
 
+def build_connect_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        prog="sculta-gen connect",
+        description="Connect outbound to a remote sculta-gen server over WebSocket and contribute "
+                    "your local CLI subscription(s) (codex, claude, agent) as a pull LLM worker. "
+                    "No Docker, Blender, or sculta binary required on the worker machine.",
+    )
+    p.add_argument("--server", default=None,
+                   help="remote sculta-gen server URL (e.g. https://abc.ngrok-free.app; else $SCULTA_GEN_SERVER_URL)")
+    p.add_argument("--token", default=None,
+                   help="server auth token (else $SCULTA_GEN_AUTH_TOKEN; sent via Authorization header, never logged)")
+    p.add_argument("--backend", default="auto",
+                   help="CLI backend to expose: auto, codex, claude, or agent (default auto)")
+    p.add_argument("--backends", default=None,
+                   help="comma-separated CLI backends to expose (e.g. codex,claude)")
+    p.add_argument("--name", default=None, help="friendly worker name shown in /dashboard (default hostname)")
+    p.add_argument("--model", default=None, help="optional default model passed to the CLI backend")
+    p.add_argument("--concurrency", type=int, default=1, help="max concurrent LLM calls on this worker (default 1)")
+    p.add_argument("--timeout", type=float, default=1800.0, help="per-request timeout in seconds (default 1800)")
+    p.add_argument("--heartbeat", type=float, default=20.0, help="WebSocket ping interval in seconds (default 20)")
+    return p
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="sculta-gen",
         description="Generate a 3D .glb model (via a .sculta script written by an LLM) from one image "
                     "(single 3D view or multi-view collage). Use --serve to run the HTTP API, or "
-                    "'sculta-gen bridge' to expose local CLI subscriptions over HTTP.")
+                    "'sculta-gen bridge' to expose local CLI subscriptions over HTTP, or "
+                    "'sculta-gen connect' to join a remote server as a pull worker.")
     p.add_argument("image", nargs="?", help="input image (PNG/JPG/WebP)")
-    p.add_argument("--provider", choices=["openai", "anthropic", "gemini", "openai-compat", "cli"],
+    p.add_argument("--provider", choices=["openai", "anthropic", "gemini", "openai-compat", "cli", "worker"],
                    help="LLM provider")
     p.add_argument("--model", help="model name, e.g. gpt-6-luna, claude-opus-5-6, gemini-4-neon, codex")
     p.add_argument("--base-url", default=None,
@@ -97,6 +121,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--jobs-dir", default=os.environ.get("SCULTA_GEN_JOBS_DIR", "/data/jobs"),
                    help="server jobs directory (default /data/jobs)")
     p.add_argument("--workers", type=int, default=2, help="server concurrent generation jobs (default 2)")
+    p.add_argument("--auth-token", default=None,
+                   help="with --serve: require this bearer/API token on API & WebSocket endpoints (else $SCULTA_GEN_AUTH_TOKEN; default open)")
     p.add_argument("--dashboard", action="store_true", default=None,
                    help="with --serve: enable the /dashboard web UI (default off; or set SCULTA_GEN_DASHBOARD=1)")
     p.add_argument("--export", action="append", default=[], metavar="FMT",
@@ -134,10 +160,41 @@ def _run_bridge(argv: list[str]) -> int:
     return 0
 
 
+def _run_connect(argv: list[str]) -> int:
+    import asyncio
+    from .worker_client import run_worker_client
+
+    args = build_connect_parser().parse_args(argv)
+    server = (args.server or env_get("SCULTA_GEN_SERVER_URL")).strip()
+    if not server:
+        print("error: --server (or $SCULTA_GEN_SERVER_URL) is required", file=sys.stderr)
+        return 2
+    try:
+        return asyncio.run(run_worker_client(
+            server,
+            token=args.token,
+            backend=args.backend,
+            backends_csv=args.backends,
+            name=args.name,
+            default_model=args.model,
+            concurrency=args.concurrency,
+            timeout=args.timeout,
+            heartbeat_s=args.heartbeat,
+        ))
+    except KeyboardInterrupt:
+        print("[worker] stopped", flush=True)
+        return 0
+    except Exception as e:  # noqa: BLE001
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+
+
 def main(argv: list[str] | None = None) -> int:
     raw_argv = list(sys.argv[1:] if argv is None else argv)
     if raw_argv and raw_argv[0] == "bridge":
         return _run_bridge(raw_argv[1:])
+    if raw_argv and raw_argv[0] == "connect":
+        return _run_connect(raw_argv[1:])
 
     args = build_parser().parse_args(raw_argv)
     if args.sculta_bin:
@@ -147,7 +204,7 @@ def main(argv: list[str] | None = None) -> int:
         import uvicorn
         from .server import create_app
         os.environ["SCULTA_GEN_WORKERS"] = str(max(1, args.workers))
-        app = create_app(os.path.abspath(args.jobs_dir), dashboard=resolve_dashboard(args.dashboard))
+        app = create_app(os.path.abspath(args.jobs_dir), dashboard=resolve_dashboard(args.dashboard), auth_token=args.auth_token)
         uvicorn.run(app, host=args.host, port=args.port, log_level="info")
         return 0
 

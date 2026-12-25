@@ -593,7 +593,11 @@ def generate_model(image_path: str, opts: GenOptions,
         raise GenerationError(str(e)) from None
     build_timeout = float(opts.build_timeout or DEFAULT_TIMEOUT_S)
     provider_name = normalize_provider(opts.provider)
-    prov_kwargs = {"base_url": opts.base_url} if opts.base_url else {}
+    prov_kwargs = {}
+    if opts.base_url:
+        prov_kwargs["base_url"] = opts.base_url
+    if provider_name == "worker" and opts.extra.get("worker_registry") is not None:
+        prov_kwargs["registry"] = opts.extra["worker_registry"]
     provider = get_provider(provider_name, **prov_kwargs)
     runner = ScultaRunner(opts.sculta_bin)
     cheat = cheat_sheet()

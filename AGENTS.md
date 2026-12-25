@@ -1,57 +1,45 @@
 # AGENTS.md — `sculta-gen`
 
-This file guides coding agents working on `sculta-gen` (image-to-3D `.glb` generator using parametric Python -> `sculta` -> headless Blender post-processing -> Three.js game-ready rigging).
+Architecture, invariants, and workflow guide for coding agents working on `sculta-gen`.
 
 ## Architecture Overview
-- `sculta_gen/cli.py` — CLI entry point (`sculta-gen`), supports single-run generation, `--serve` (`--dashboard` optional), `--base-url`, `--provider openai-compat|cli`, and `sculta-gen bridge`.
-- `sculta_gen/cli_backends.py` — shared headless CLI subscription runner (`codex` primary, `claude`, `agent`), multimodal data-URL temp-dir unpacking (cleaned up in `finally`), streaming deltas, and `CLIRateLimitError` detection with `retry_after` parsing.
-- `sculta_gen/bridge.py` — local OpenAI-compatible HTTP bridge (`GET /health`, `GET /v1/models`, `POST /v1/chat/completions` SSE + non-streaming + HTTP 429 `Retry-After` + optional Bearer token).
-- `sculta_gen/providers/cli_provider.py` — native `--provider cli` wrapper around `cli_backends.py` (no HTTP hop).
-- `sculta_gen/pipeline.py` — multi-iteration VLM generation & refinement loop (parametric Python builder -> `sculta` compile -> connectivity check + `sculta lint --scene --json --profile visual` -> Blender post-process & Cycles CPU studio render -> Three.js rig extraction). Lint findings (`PART_INTERSECTION`, `SELF_INTERSECTION`, `THIN_WALL`, `FLOATING_SHELL`) are saved per iteration (`iterations/vN_lint.json`, `iterations/vN/lint.json`) and for the final model (`lint.json`), and fed into refinement prompts together with the connectivity report; lint never replaces `connectivity.py`.
-- `sculta_gen/builder.py` + `sculta_gen/assets/sculta_dsl.py` — parametric Python (`build.py`) generator and sandboxed subprocess runner (`python -I`, stripped env with **zero** host secrets, timeout, 4 MB output cap). Falls back automatically if a model returns raw `.sculta`.
-- `sculta_gen/sculta_runner.py` — invokes the Rust `sculta` binary (`eval --scene --json`) and fallback software renderer (2x supersampling when the camera size stays within sculta's 2048 px limit, optional `--smooth`; `render_preview()` supports `--aa`, `--view` and `--mode`). Also `run_lint()` (`sculta lint --scene --json --profile <profile>`, default `visual` for props/assets, override with `profile=`, `--lint-profile` or `SCULTA_GEN_LINT_PROFILE`; falls back to plain lint on binaries without `--profile`; retries `--no-strict` for self-intersections, degrades to `available: false`), `export_model()` (STL/STEP/3MF/USDZ/OBJ via `sculta eval --scene --out`), `draw_blueprint()` (`sculta draw --scene --callouts`) and the `convert --repair` fallback after `--no-strict`.
-- `sculta_gen/connectivity.py` — pure-Python + `numpy` (`float32`, X-axis sweep-and-prune, AABB cropping, cutoff early-exit, transitive Union-Find skip) glTF 2.0 world-space connected-component analyzer that feeds floating-part coordinates (Sculta Z-up) back into refinement iterations.
-- `sculta_gen/postprocess.py` + `sculta_gen/assets/blender_post.py` — headless Blender (4.2 LTS tarball on `amd64`, Debian archive `blender` package on `arm64`) per-node geometry cleanup (`Merge by Distance`, adaptive angle-limited `Bevel`, `Smooth by Angle 37°`, `Weighted Normal`), PBR material polish (glass `transmission`/IOR, `paint_*` `clearcoat`, metal/rubber/emissive), and Cycles CPU 2×2 studio render (uses OpenImageDenoise when available, otherwise falls back cleanly without denoising). Guarded by `SCULTA_GEN_BLENDER_CONCURRENCY` semaphore (default `1`) and optional `SCULTA_GEN_BLENDER_THREADS`.
-- `sculta_gen/rig.py` — extracts Three.js game-ready rig (`rig.json` + `extras.game` / `extras.tags` in `.glb`, preserving `extras.sculta`), converting Sculta Z-up `(x, y, z)` to glTF Y-up `(x, z, -y)`.
-- `sculta_gen/pricing.py` — per-iteration USD cost estimator (`SCULTA_GEN_PRICING_JSON` override).
-- `sculta_gen/server.py` + `sculta_gen/assets/dashboard.html` — FastAPI HTTP + pure WebSocket (`WS /ws`, no periodic HTTP polling) 3-page dashboard (`/dashboard`, `/dashboard/jobs/{id}`, `/dashboard/settings`) with Three.js + `RoomEnvironment` + interactive Rig Controls, a matte dark reflective studio floor (planar `Reflector` + charcoal overlay with radial fade, soft contact shadow, fine fading grid at the model's `minY`), a lint badge and export chips (GLB, STL, STEP, 3MF, OBJ, USDZ, SVG Blueprint). Export endpoints: `GET /jobs/{id}/export/{fmt}` and `GET /jobs/{id}/blueprint.svg`. CLI: `--export stl,step,svg`.
-- `sculta_gen/providers/` — OpenAI, Anthropic, and Gemini VLM providers.
+- `sculta_gen/env.py` — canonical `SCULTA_GEN_*` env lookup (`env_get`) with legacy `SCULTA_*` fallback. (`SCULTA_BIN`, `SCULTA_REPO`, `SCULTA_REF` belong to upstream `sculta`.)
+- `sculta_gen/cli.py` — CLI entry point (`sculta-gen`): one-shot generation, `--serve` (`--dashboard`, `--auth-token`), `sculta-gen bridge`, and `sculta-gen connect`.
+- `sculta_gen/cli_backends.py` — shared headless CLI subscription runner (`codex`, `claude`, `agent`), temp-dir multimodal image unpacking (cleaned in `finally`), streaming deltas, `cancel_event` subprocess abort, and `CLIRateLimitError` detection with `retry_after` parsing.
+- `sculta_gen/bridge.py` — local OpenAI-compatible HTTP bridge (`GET /health`, `GET /v1/models`, `POST /v1/chat/completions` SSE + JSON + HTTP 429 `Retry-After` + optional Bearer token).
+- `sculta_gen/worker_pool.py` — thread-safe server-side `WorkerRegistry` for `WS /ws/worker`: tracks connected workers, backends, active/concurrency slots, completed/failed/rate-limit stats, per-worker cooldowns, least-loaded routing, streaming `llm_chunk` callbacks, `llm_cancel`, disconnect failover, and per-worker 429 failover.
+- `sculta_gen/worker_client.py` — outbound pull-worker client (`sculta-gen connect`), `build_worker_ws_url`, `resolve_worker_backends`, exponential-backoff reconnect, ping/pong heartbeat, `Authorization: Bearer` header auth (fails fast with exit code `2` on HTTP 401/403 or WS close `1008`), secret scrubbing, and instant shutdown via `stop_event`.
+- `sculta_gen/providers/` — core cloud API providers (`PROVIDERS = openai, anthropic, gemini`) and `EXTRA_PROVIDERS = openai-compat, cli, worker`. `WorkerProvider` dispatches via the server's `WorkerRegistry` passed in `GenOptions.extra["worker_registry"]`.
+- `sculta_gen/pipeline.py` — multi-iteration VLM loop: parametric `build.py` → `sculta` compile → `connectivity.py` + `sculta lint --scene --json --profile <profile>` → Blender post-process & Cycles 2×2 studio render → `rig.py`.
+- `sculta_gen/builder.py` + `sculta_gen/assets/sculta_dsl.py` — sandboxed parametric Python runner (`python -I`, stripped env with zero secrets, timeout, 4 MB output cap).
+- `sculta_gen/sculta_runner.py` — wraps Rust `sculta` binary (`eval`, `lint`, `convert --repair`, `export`, `draw --callouts`).
+- `sculta_gen/connectivity.py` — numpy world-space connected-component analyzer (Sculta Z-up) feeding floating-part reports back to the LLM.
+- `sculta_gen/postprocess.py` + `sculta_gen/assets/blender_post.py` — headless Blender cleanup, PBR polish, Cycles CPU render (guarded by `SCULTA_GEN_BLENDER_CONCURRENCY`).
+- `sculta_gen/rig.py` — Z-up → glTF Y-up `rig.json` + `extras.game` / `extras.tags` (preserving `extras.sculta`).
+- `sculta_gen/server.py` + `sculta_gen/assets/dashboard.html` — FastAPI HTTP + pure WebSocket (`WS /ws`, `WS /ws/worker`) service, persistent paused/queued pool, optional `SCULTA_GEN_AUTH_TOKEN` middleware, and 3-page Three.js dashboard with live Workers strip and token prompt.
 
 ## Critical Rules & Invariants
-1. **Never log or expose API keys or tokens.** All logs (`job.log`, stdout, API error strings) must pass through secret scrubbing. The `build.py` and `blender_post.py` subprocesses must always receive a stripped environment with **zero** provider keys or tokens.
-2. **Preserve Three.js node hierarchy and pivots.** Blender post-processing must operate per mesh node and **never** join meshes into a single object. Always re-apply `rig.py` extras after Blender export.
-3. **Material definitions in `sculta 0.5.1`:** `mat(...)` is a pipe step; repeating a material name without its full arguments turns the mesh grey. `sculta_dsl.define_mat(...)` stores and re-emits the full material definition on every part.
-4. **No HTTP polling in `/dashboard`:** keep live updates on `WS /ws` with automatic reconnect.
-5. **Per-job post-processing toggle:** Blender post-processing is enabled by default and disableable per job (`--no-postprocess`, API `postprocess=false`, dashboard checkbox), with graceful fallback when `blender` is unavailable locally.
+1. **Never log, print, persist, or commit secrets/tokens/keys.** Use `hmac.compare_digest` for all token comparisons. Register CLI-supplied secrets (e.g. `--auth-token`) with `register_runtime_secret()`. Never write tokens or URL userinfo into `request.json`, `job.json`, or `queue_state.json`. The `build.py` and `blender_post.py` subprocesses must always receive stripped environments.
+2. **Optional auth semantics:** when `SCULTA_GEN_AUTH_TOKEN` is unset/empty, keep open localhost behavior. When set, protect `/jobs*`, `/queue*`, `/workers*`, `/ws`, and `/ws/worker` (accept `Authorization: Bearer`, `X-API-Key`, or `?token=`), while keeping `GET /health` (`auth_required: true`) and `GET /dashboard*` HTML public.
+3. **Preserve `PROVIDERS` backwards compatibility:** keep `PROVIDERS = ["openai", "anthropic", "gemini"]`; register `openai-compat`, `cli`, and `worker` in `EXTRA_PROVIDERS`.
+4. **Per-worker 429 failover:** a rate limit on Worker A places **only** Worker A into cooldown and retries on another healthy matching worker. Raise `RateLimitError` (triggering `SCULTA_GEN_AUTO_PAUSE_ON_RATE_LIMIT`) only when no healthy matching worker remains.
+5. **Preserve Three.js node hierarchy and pivots.** Blender post-processing operates per mesh node and must never join meshes. Always re-apply `rig.py` extras after Blender export.
+6. **No HTTP polling in `/dashboard`:** keep all live updates on `WS /ws` with automatic reconnect.
+7. **Material definitions in `sculta 0.5.1`:** `sculta_dsl.define_mat(...)` stores and re-emits full material definitions on every part.
 
-## Development & Testing
+## Key Endpoints
+- Public: `GET /health`, `GET /dashboard`, `GET /dashboard/jobs/{id}`, `GET /dashboard/settings`
+- Protected (when auth enabled): `GET /workers`, `GET /queue`, `POST /queue/pause`, `POST /queue/resume`, `POST /jobs`, `GET /jobs`, `GET /jobs/{id}`, `POST /jobs/{id}/pause`, `POST /jobs/{id}/resume`, `POST /jobs/resume-all`, `POST /jobs/pause-all`, `GET /jobs/{id}/files/{name}`, `GET /jobs/{id}/export/{fmt}`, `GET /jobs/{id}/blueprint.svg`, `GET /jobs/{id}/build.py`, `GET /jobs/{id}/log`, `GET /jobs/{id}/iterations`, `GET /jobs/{id}/iterations/{name}`, `WS /ws`, `WS /ws/worker`
+
+## Development, Testing & Releases
 ```bash
-# Local unit tests (73+ tests)
-.venv/bin/pytest -q
+# Run unit & integration tests
+pytest -q
 
-# Build Docker image (includes Rust sculta CLI + headless Blender 4.2 LTS)
+# Build local Docker image
 docker build -t matrunchyk/sculta-gen:dev .
-
-# Run server with dashboard
-docker run --rm -p 8000:8000 \
-  -e OPENAI_API_KEY="$OPENAI_API_KEY" \
-  matrunchyk/sculta-gen:dev --serve --dashboard
 ```
 
-## Release Checklist
-1. Let the release workflow bump the version (see Commits & Releases); do not edit versions manually.
-2. Run `pytest` and verify inside the built Docker container (`/health`, Blender post-process, `postprocess=false`, rig preservation, headless Chrome dashboard check with 0 console errors).
-3. Verify `git status` and `git diff` contain zero secrets, `.env` files, build logs, or generated artifacts.
-
-## Commits & Releases
-- Use **Conventional Commits**: `feat: ...` (minor), `fix: ...` / `perf: ...` / `refactor: ...` (patch), `feat!: ...` or a `BREAKING CHANGE:` footer (major). `docs`, `chore`, `ci`, `test`, `style`, `build` and non-conventional commits do not trigger a release.
-- Every push to `main` runs `.github/workflows/release.yml`. If a releasable commit exists since the latest `v*.*.*` tag, it runs `pytest`, bumps `pyproject.toml` and `sculta_gen/__init__.py`, prepends notes to `RELEASE_NOTES.md`, commits `chore(release): vX.Y.Z [skip release]`, tags, builds native `linux/amd64` + `linux/arm64` Docker images with container smoke tests, pushes the unified multi-arch manifest to Docker Hub, and creates the GitHub Release. **Do not bump versions or tag by hand.**
-- To land changes on `main` without a release (docs, CI tweaks, work in progress), put `[skip release]`, `[no-release]` or `[norelease]` in the HEAD commit message. The check is case-insensitive and also skips commits starting with `chore(release):`.
-- Before pushing, verify `git status` and `git diff` contain zero secrets, `.env` files, build logs, or generated artifacts.
-
-
-## Persistent Pool & Rate-Limit Safety
-- `server.py` persists non-secret `request.json` per job (NEVER write API keys, tokens, or auth headers) and `<jobs_dir>/queue_state.json` for global queue pause.
-- On restart: `paused` stays `paused`, `queued` (with valid `request.json`) re-enqueues in FIFO creation order, interrupted `running` is marked `failed`.
-- `SCULTA_GEN_AUTO_PAUSE_ON_RATE_LIMIT` (default `true`) pauses the global queue and moves a rate-limited job back to `paused` with `status_note`.
-- Environment variables: `sculta-gen` settings use the canonical `SCULTA_GEN_*` prefix, read through `sculta_gen/env.py` `env_get()`; legacy `SCULTA_*` aliases stay supported as fallbacks when the canonical variable is unset or empty. `SCULTA_BIN` / `SCULTA_REPO` / `SCULTA_REF` belong to the upstream `sculta` library and are unchanged.
+- **Conventional Commits** drive automated SemVer releases on push to `main` via `.github/workflows/release.yml` (`feat:` → minor, `fix:`/`perf:`/`refactor:` → patch, `feat!:` → major; `docs:`/`chore:`/`ci:`/`test:` or `[skip release]` skip release).
+- **Never bump versions in `pyproject.toml` / `__init__.py` or create git tags by hand.**
+- Before pushing, inspect `git status` and `git diff` for zero secrets, `.env` files, or generated artifacts.

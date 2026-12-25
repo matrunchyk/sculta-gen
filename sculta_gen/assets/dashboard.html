@@ -71,6 +71,24 @@
   .queuebar .qreason { color: #f2c66b; font-size: 12px; }
   .queuebar .qactions { display: flex; gap: 8px; margin-left: auto; flex-wrap: wrap; }
   .queuebar button, .jcard button.jact, .detail-head button.jact { padding: 5px 11px; font-size: 12px; border-radius: 8px; }
+  .workersbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; margin: -6px 0 14px; padding: 8px 14px;
+    border: 1px solid var(--border); border-radius: 10px; background: var(--panel-2, #141923); font-size: 12.5px; color: var(--muted); }
+  .workersbar .wlist { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  .wpill { display: inline-flex; align-items: center; gap: 6px; padding: 3px 9px; border-radius: 999px; font-size: 12px;
+    background: #1b2230; border: 1px solid var(--border); color: var(--text); }
+  .wpill .wdot { width: 7px; height: 7px; border-radius: 50%; background: #6fe0aa; }
+  .wpill.cool { border-color: #6b5222; color: #f2c66b; }
+  .wpill.cool .wdot { background: #f2c66b; }
+  .worker-hint { margin: 4px 0 2px; font-size: 12px; color: var(--muted); line-height: 1.4; }
+  .worker-hint code { background: #1c2230; padding: 1px 5px; border-radius: 4px; color: #cfe0ff; }
+  .auth-backdrop { position: fixed; inset: 0; z-index: 90; background: rgba(8,10,16,0.82); backdrop-filter: blur(4px);
+    display: flex; align-items: center; justify-content: center; padding: 16px; }
+  .auth-box { width: 100%; max-width: 400px; background: var(--panel); border: 1px solid var(--border); border-radius: 14px;
+    padding: 20px 22px; box-shadow: 0 20px 50px rgba(0,0,0,0.45); }
+  .auth-box h2 { margin: 0 0 6px; font-size: 18px; }
+  .auth-box p { margin: 0 0 14px; font-size: 13px; color: var(--muted); line-height: 1.45; }
+  .auth-box input { width: 100%; box-sizing: border-box; margin-bottom: 10px; }
+  .auth-box .auth-actions { display: flex; gap: 8px; align-items: center; justify-content: flex-end; }
   .notebox { margin: 10px 0 12px; padding: 10px 12px; border-radius: 10px; border: 1px solid #6b5324;
     background: #2c2312; color: #f2d591; font-size: 13px; }
   .pill.running { background: #1d3358; color: #8fbcff; }
@@ -279,6 +297,11 @@
         <button type="button" id="qResumeAllBtn">Start All Paused</button>
       </div>
     </div>
+    <div class="workersbar" id="workersBar" hidden>
+      <span class="pill queued" id="wCountPill">workers 0</span>
+      <div class="wlist" id="workersList"></div>
+      <span class="muted" id="workersHint"></span>
+    </div>
     <div class="grid" id="jobsGrid"></div>
     <div class="empty" id="jobsEmpty" hidden>No jobs yet. Click <b>+ New Job</b> to generate your first 3D model.</div>
   </section>
@@ -437,6 +460,7 @@
         <label for="base_url">Bridge / Base URL (optional)</label>
         <input type="text" id="base_url" placeholder="e.g. http://host.docker.internal:8765/v1" autocomplete="off">
       </div>
+      <div class="worker-hint" id="workerHint" hidden>Model: use <code>auto</code> (any healthy worker), <code>codex</code>, <code>claude</code>, <code>agent</code>, or <code>codex/&lt;model&gt;</code>. Connect workers with <code>sculta-gen connect</code>.</div>
       <label for="model">Model</label>
       <input type="text" id="model" list="modelpresets" placeholder="e.g. gpt-6.2-sol or codex" autocomplete="off">
       <div class="row3">
@@ -466,17 +490,56 @@
   "use strict";
   var $ = function (id) { return document.getElementById(id); };
   var PROVIDERS = ["openai", "anthropic", "gemini"];
-  var DEFAULT_MODELS = { openai: "gpt-6.2-sol", anthropic: "claude-opus-5-6", gemini: "gemini-4-neon", "openai-compat": "codex", cli: "codex" };
+  var DEFAULT_MODELS = { openai: "gpt-6.2-sol", anthropic: "claude-opus-5-6", gemini: "gemini-4-neon", "openai-compat": "codex", cli: "codex", worker: "auto" };
   var DL_FILES = ["model.glb", "model_raw.glb", "model.sculta", "build.py", "preview_sheet.png", "metrics.json", "rig.json"];
   var SETTINGS_KEY = "sculta.settings.v03";
+  var TOKEN_KEY = "sculta-gen.auth-token";
   var FACTORY = { provider: "openai", model: "", iters: 3, input_mode: "auto", effort: "", max_repairs: 3, max_image_size: 1600, postprocess: true };
   var state = {
-    health: null, jobs: [], timer: null, route: null, jobId: null, detail: null,
+    health: null, authRequired: false, jobs: [], workers: [], workersSummary: null,
+    timer: null, route: null, jobId: null, detail: null,
     filterStatus: "all", filterProv: "all",
     file: null, files: [], previewUrl: null, queue: null, tab: "compare", mvState: "idle",
     shownInput: "", shownSheet: "", shownGlb: "",
     iterations: [], iterSel: null, iterKind: "sheet", iterSig: "",
   };
+  function getAuthToken() { try { return (localStorage.getItem(TOKEN_KEY) || '').trim(); } catch (e) { return ''; } }
+  function setAuthToken(tok) { try { if (tok) localStorage.setItem(TOKEN_KEY, tok.trim()); else localStorage.removeItem(TOKEN_KEY); } catch (e) {} }
+  function authHeaders(extra) {
+    var hdr = Object.assign({}, extra || {});
+    var tok = getAuthToken();
+    if (tok) hdr['Authorization'] = 'Bearer ' + tok;
+    return hdr;
+  }
+  function authUrl(url) {
+    if (!url || !state.authRequired) return url;
+    var tok = getAuthToken();
+    if (!tok) return url;
+    var sep = url.indexOf('?') >= 0 ? '&' : '?';
+    return url + sep + 'token=' + encodeURIComponent(tok);
+  }
+  function showAuthOverlay(msg) {
+    var ov = $('authOverlay');
+    if (!ov) return;
+    $('authMsg').textContent = msg || '';
+    ov.hidden = false;
+    setTimeout(function () { $('authTokenInput').focus(); }, 30);
+  }
+  function hideAuthOverlay() {
+    var ov = $('authOverlay');
+    if (ov) ov.hidden = true;
+    $('authMsg').textContent = '';
+  }
+  async function apiFetch(url, opts) {
+    var o = Object.assign({ cache: 'no-store' }, opts || {});
+    o.headers = authHeaders(o.headers);
+    var r = await fetch(url, o);
+    if (r.status === 401 && url !== '/health') {
+      state.authRequired = true;
+      showAuthOverlay(getAuthToken() ? 'Invalid token — please try again.' : '');
+    }
+    return r;
+  }
 
   function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
   function fmtDur(s) {
@@ -505,7 +568,7 @@
   function glbStats(j) { return (j && j.metrics && j.metrics.glb) || null; }
   function isActive(j) { return !!j && (j.status === "queued" || j.status === "running"); }
   async function getJSON(url) {
-    var r = await fetch(url, { cache: "no-store" });
+    var r = await apiFetch(url);
     if (!r.ok) { var e = new Error("HTTP " + r.status); e.status = r.status; throw e; }
     return r.json();
   }
@@ -567,13 +630,18 @@
     try {
       var h = await getJSON("/health");
       state.health = h;
+      state.authRequired = !!h.auth_required;
+      if (state.authRequired && !getAuthToken()) { showAuthOverlay(''); }
       sb.replaceChildren(badge("online", "on"), badge(h.sculta_version ? h.sculta_version : "sculta not found", h.sculta_version ? "" : "bad"));
+      if (h.auth_required) sb.appendChild(badge("auth", "on"));
       $("appver").textContent = h.version ? "v" + h.version : "";
       pb.replaceChildren();
       var cfg = h.providers_configured || {};
       (h.providers || PROVIDERS).forEach(function (p) { pb.appendChild(badge(p + (cfg[p] ? "" : " · no key"), cfg[p] ? "on" : "off")); });
       if (h.cli_available) pb.appendChild(badge("cli (" + (h.cli_backends || []).join(",") + ")", "on"));
+      if ((h.workers_online || 0) > 0) pb.appendChild(badge("workers " + (h.workers_healthy || 0) + "/" + h.workers_online, (h.workers_healthy || 0) > 0 ? "on" : "warn"));
       renderQueueBar();
+      renderWorkersBar();
       if (state.route && state.route.page === "settings") renderServerInfo();
     } catch (e) {
       sb.replaceChildren(badge("offline", "bad"));
@@ -585,7 +653,7 @@
     if (h && Array.isArray(h.extra_providers)) {
       h.extra_providers.forEach(function (p) { if (list.indexOf(p) < 0) list.push(p); });
     } else {
-      ["openai-compat", "cli"].forEach(function (p) { if (list.indexOf(p) < 0) list.push(p); });
+      ["openai-compat", "cli", "worker"].forEach(function (p) { if (list.indexOf(p) < 0) list.push(p); });
     }
     return list;
   }
@@ -597,6 +665,10 @@
       if (state.health) {
         if (p === "cli") note = cfg[p] ? " (CLI detected)" : " (no CLI on PATH)";
         else if (p === "openai-compat") note = cfg[p] ? " (URL configured)" : " (enter base URL)";
+        else if (p === "worker") {
+          var ws = state.workersSummary || { workers_online: state.health.workers_online || 0, workers_healthy: state.health.workers_healthy || 0, backends_available: state.health.worker_backends || [] };
+          note = ws.workers_online > 0 ? (" (" + ws.workers_healthy + "/" + ws.workers_online + " online" + (ws.backends_available && ws.backends_available.length ? ": " + ws.backends_available.join(",") : "") + ")") : " (no remote workers)";
+        }
         else note = cfg[p] ? " (key configured)" : " (no API key)";
       }
       var o = el("option", null, p + note);
@@ -625,12 +697,44 @@
     resAll.disabled = !(counts.paused > 0);
     resAll.textContent = counts.paused > 0 ? ("Start All Paused (" + counts.paused + ")") : "Start All Paused";
   }
+  function renderWorkersBar() {
+    var bar = $("workersBar"), pill = $("wCountPill"), list = $("workersList"), hint = $("workersHint");
+    if (!bar || !pill || !list) return;
+    var ws = state.workers || [];
+    var sum = state.workersSummary;
+    var online = sum ? (sum.workers_online || 0) : ((state.health && state.health.workers_online) || ws.length);
+    var healthy = sum ? (sum.workers_healthy || 0) : ((state.health && state.health.workers_healthy) || 0);
+    var show = online > 0 || state.jobs.some(function (j) { return j.provider === 'worker'; });
+    bar.hidden = !show;
+    if (!show) return;
+    pill.className = "pill " + (healthy > 0 ? "completed" : (online > 0 ? "paused" : "queued"));
+    pill.textContent = online > 0 ? ("workers " + healthy + "/" + online + " healthy") : "workers 0 online";
+    list.replaceChildren();
+    ws.forEach(function (w) {
+      var cool = !w.healthy && w.cooldown_remaining_s > 0;
+      var p = el("span", "wpill" + (cool ? " cool" : ""));
+      p.appendChild(el("span", "wdot"));
+      var statusTxt = cool ? ("cooldown " + fmtDur(w.cooldown_remaining_s)) : ("active " + (w.active || 0) + "/" + (w.concurrency || 1));
+      p.appendChild(document.createTextNode((w.name || w.worker_id) + " · " + (w.backends || []).join(",") + " · " + statusTxt));
+      if (cool && w.cooldown_reason) p.title = w.cooldown_reason;
+      list.appendChild(p);
+    });
+    hint.textContent = online === 0 ? "Run sculta-gen connect on any machine with Codex/Claude/Agent." : "";
+  }
+  async function loadWorkers() {
+    try {
+      var data = await getJSON("/workers");
+      state.workers = Array.isArray(data.workers) ? data.workers : [];
+      state.workersSummary = data.summary || null;
+      renderWorkersBar();
+    } catch (e) {}
+  }
   async function loadQueue() {
     try { state.queue = await getJSON("/queue"); renderQueueBar(); } catch (e) {}
   }
   async function postQueueAction(url) {
     try {
-      var r = await fetch(url, { method: "POST" });
+      var r = await apiFetch(url, { method: "POST" });
       if (!r.ok) return;
       var data = await r.json();
       state.queue = data.queue || data;
@@ -640,7 +744,7 @@
   }
   async function postJobAction(jobId, action) {
     try {
-      var r = await fetch("/jobs/" + encodeURIComponent(jobId) + "/" + action, { method: "POST" });
+      var r = await apiFetch("/jobs/" + encodeURIComponent(jobId) + "/" + action, { method: "POST" });
       if (!r.ok) return;
       var j = await r.json();
       onJobUpdate(j);
@@ -669,7 +773,9 @@
     var gen = ++live.gen;
     var proto = location.protocol === "https:" ? "wss://" : "ws://";
     var ws;
-    try { ws = new WebSocket(proto + location.host + "/ws"); } catch (e) { scheduleReconnect(); return; }
+    if (state.authRequired && !getAuthToken()) { setLive("reconnecting"); showAuthOverlay(""); return; }
+    var wsUrl = proto + location.host + "/ws" + (state.authRequired && getAuthToken() ? ("?token=" + encodeURIComponent(getAuthToken())) : "");
+    try { ws = new WebSocket(wsUrl); } catch (e) { scheduleReconnect(); return; }
     live.ws = ws;
     ws.onopen = function () {
       if (gen !== live.gen) return;
@@ -677,13 +783,23 @@
       setLive("live");
       loadHealth();
       loadQueue();
+      loadWorkers();
       snapshot(); // one-shot sync of current state; afterwards only WebSocket messages update the UI
     };
     ws.onmessage = function (ev) {
       var msg;
       try { msg = JSON.parse(ev.data); } catch (e) { return; }
-      if (msg.type === "hello" && msg.queue) { state.queue = msg.queue; renderQueueBar(); }
+      if (msg.type === "hello") {
+        if (msg.queue) { state.queue = msg.queue; renderQueueBar(); }
+        if (Array.isArray(msg.workers)) { state.workers = msg.workers; state.workersSummary = msg.workers_summary || null; renderWorkersBar(); }
+      }
       else if (msg.type === "queue_update" && msg.queue) { state.queue = msg.queue; renderQueueBar(); }
+      else if (msg.type === "workers_update") {
+        state.workers = Array.isArray(msg.workers) ? msg.workers : [];
+        state.workersSummary = msg.summary || null;
+        renderWorkersBar();
+        if (state.health) { state.health.workers_online = (state.workersSummary && state.workersSummary.workers_online) || 0; state.health.workers_healthy = (state.workersSummary && state.workersSummary.workers_healthy) || 0; state.health.worker_backends = (state.workersSummary && state.workersSummary.backends_available) || []; }
+      }
       else if (msg.type === "job_update" && msg.job) { onJobUpdate(msg.job); renderQueueBar(); }
       else if (msg.type === "job_log") onJobLog(msg.job_id, msg.line);
     };
@@ -741,7 +857,7 @@
   }
   function thumb(url, label, cls) {
     var t = el("div", "t" + (cls ? " " + cls : ""));
-    if (url) { var img = el("img"); img.src = url; img.alt = label; img.loading = "lazy"; t.appendChild(img); }
+    if (url) { var img = el("img"); img.src = authUrl(url); img.alt = label; img.loading = "lazy"; t.appendChild(img); }
     else t.appendChild(el("span", "none", "—"));
     t.appendChild(el("span", "lbl", label));
     return t;
@@ -839,6 +955,7 @@
   function syncModalProviderUI() {
     var p = $("provider").value;
     $("baseUrlWrap").hidden = (p !== "openai-compat");
+    $("workerHint").hidden = (p !== "worker");
   }
   function syncSubmitLabel() {
     var n = state.files.length || 0;
@@ -926,7 +1043,7 @@
         fd.append("postprocess", $("postprocess").checked ? "true" : "false");
         fd.append("paused", addPaused ? "true" : "false");
         if (provider === "openai-compat" && baseUrl) fd.append("base_url", baseUrl);
-        var r = await fetch("/jobs", { method: "POST", body: fd });
+        var r = await apiFetch("/jobs", { method: "POST", body: fd });
         var body = null; try { body = await r.json(); } catch (err) {}
         if (r.status !== 202) {
           var d = body && body.detail;
@@ -965,8 +1082,9 @@
   function setImg(imgId, phId, linkId, url, key) {
     var img = $(imgId), ph = $(phId), a = $(linkId);
     if (!url) { img.hidden = true; ph.hidden = false; a.hidden = true; state[key] = ""; return; }
-    if (state[key] !== url) { img.src = url; state[key] = url; }
-    img.hidden = false; ph.hidden = true; a.hidden = false; a.href = url;
+    var au = authUrl(url);
+    if (state[key] !== au) { img.src = au; state[key] = au; }
+    img.hidden = false; ph.hidden = true; a.hidden = false; a.href = au;
   }
   async function loadDetail(id) {
     var j;
@@ -1007,7 +1125,7 @@
       if (name === "build.py" && !f[name] && !j.has_build_py) return; // only for jobs built from build.py
       if (name === "model_raw.glb" && !f[name]) return; // only when Blender post-process was applied
       var href = f[name] || (name === "build.py" && j.has_build_py ? "/jobs/" + encodeURIComponent(id) + "/build.py" : "");
-      if (href) { var a = el("a", null, "↓ " + name); a.href = href; a.setAttribute("download", name); dl.appendChild(a); }
+      if (href) { var a = el("a", null, "↓ " + name); a.href = authUrl(href); a.setAttribute("download", name); dl.appendChild(a); }
       else dl.appendChild(el("span", "na", "↓ " + name));
     });
     renderConnectivity(j);
@@ -1091,9 +1209,9 @@
     EXPORT_CHIPS.forEach(function (c) {
       var a = el("a", "chip", "\u2193 " + c[1]);
       var jid = encodeURIComponent(id);
-      if (c[0] === "glb") { a.href = f["model.glb"] || ("/jobs/" + jid + "/files/model.glb"); a.setAttribute("download", "model.glb"); }
-      else if (c[0] === "svg") { a.href = "/jobs/" + jid + "/blueprint.svg"; a.target = "_blank"; a.rel = "noopener"; }
-      else { a.href = "/jobs/" + jid + "/export/" + c[0]; a.setAttribute("download", id + "." + c[0]); }
+      if (c[0] === "glb") { a.href = authUrl(f["model.glb"] || ("/jobs/" + jid + "/files/model.glb")); a.setAttribute("download", "model.glb"); }
+      else if (c[0] === "svg") { a.href = authUrl("/jobs/" + jid + "/blueprint.svg"); a.target = "_blank"; a.rel = "noopener"; }
+      else { a.href = authUrl("/jobs/" + jid + "/export/" + c[0]); a.setAttribute("download", id + "." + c[0]); }
       a.title = c[0] === "svg" ? "3-view orthographic blueprint (sculta draw --scene --callouts)" : ("Download " + c[1]);
       row.appendChild(a);
     });
@@ -1685,7 +1803,7 @@
     studio.key = key; studio.jobId = j.job_id;
     disposeStudioModel();
     var loader = new studio.GLTFLoader();
-    loader.load(url, function (gltf) {
+    loader.load(authUrl(url), function (gltf) {
       if (studio.key !== key) return;
       var model = gltf.scene;
       model.traverse(function (o) { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
@@ -1700,7 +1818,7 @@
         buildRigPanel();
         studio.renderer.render(studio.scene, studio.camera);
       };
-      if (rigUrl) fetch(rigUrl, { cache: "no-store" }).then(function (r) { return r.ok ? r.json() : null; }).then(done).catch(function () { done(null); });
+      if (rigUrl) apiFetch(rigUrl).then(function (r) { return r.ok ? r.json() : null; }).then(done).catch(function () { done(null); });
       else done(null);
     }, undefined, function () {
       host.appendChild(el("div", "phbox", "Could not load model.glb."));
@@ -1744,7 +1862,8 @@
     document.querySelectorAll(".iter-toggle button").forEach(function (b) { b.classList.toggle("active", b.dataset.iv === state.iterKind); });
     var url = state.iterKind === "hero" ? cur.hero_url : cur.sheet_url;
     var img = $("iterImg");
-    if (url) { if (img.getAttribute("src") !== url) img.src = url; img.hidden = false; $("iterPh").hidden = true; $("iterOpen").hidden = false; $("iterOpen").href = url; }
+    var au = url ? authUrl(url) : "";
+    if (au) { if (img.getAttribute("src") !== au) img.src = au; img.hidden = false; $("iterPh").hidden = true; $("iterOpen").hidden = false; $("iterOpen").href = au; }
     else { img.hidden = true; $("iterPh").hidden = false; $("iterOpen").hidden = true; }
     $("iterCap").textContent = "v" + cur.iteration + " · " + (state.iterKind === "hero" ? "hero render" : "4-view sheet");
     $("iterStatsTitle").textContent = "v" + cur.iteration + " stats";
@@ -1771,7 +1890,7 @@
   // log
   async function loadLog(id, j) {
     try {
-      var r = await fetch("/jobs/" + encodeURIComponent(id) + "/log", { cache: "no-store" });
+      var r = await apiFetch("/jobs/" + encodeURIComponent(id) + "/log");
       if (!state.route || state.route.id !== id) return;
       if (!r.ok) { $("logState").textContent = "HTTP " + r.status; return; }
       var text = await r.text();
@@ -1839,17 +1958,61 @@
       ["Jobs directory", h.jobs_dir || "—"],
       ["Dashboard", h.dashboard ? "enabled" : "disabled"],
       ["Queue paused", h.queue_paused ? "yes" : "no"],
+      ["Auth required", h.auth_required ? "yes (SCULTA_GEN_AUTH_TOKEN)" : "no (open)"],
+      ["Remote workers", (h.workers_online || 0) > 0 ? ((h.workers_healthy || 0) + "/" + h.workers_online + " healthy (" + (h.worker_backends || []).join(", ") + ")") : "0 connected"],
     ];
     if (h.cli_available) rows.push(["CLI backends", (h.cli_backends || []).join(", ")]);
     (h.providers || PROVIDERS).forEach(function (p) { rows.push(["Provider: " + p, cfg[p] ? "key configured" : "no API key"]); });
     rows.forEach(function (kv) { box.appendChild(el("span", "k", kv[0])); box.appendChild(el("span", "v" + (kv[0] === "Jobs directory" || kv[0] === "sculta binary" ? " mono" : ""), kv[1])); });
+    if (h.auth_required && getAuthToken()) {
+      var act = el("button", "small", "Clear saved token");
+      act.id = "clearTokenBtn"; act.type = "button";
+      act.addEventListener("click", function () { setAuthToken(""); if (live.ws) try { live.ws.close(); } catch (e) {} showAuthOverlay(""); });
+      box.appendChild(el("span", "k", "Session")); box.appendChild(act);
+    }
   }
+
+  $("authForm").addEventListener("submit", async function (e) {
+    e.preventDefault();
+    var tok = ($("authTokenInput").value || "").trim();
+    if (!tok) { $("authMsg").textContent = "Enter a token."; return; }
+    setAuthToken(tok);
+    $("authMsg").textContent = "Checking…";
+    try {
+      var r = await fetch("/queue", { cache: "no-store", headers: authHeaders() });
+      if (r.status === 401) {
+        setAuthToken("");
+        $("authMsg").textContent = "Invalid token.";
+        return;
+      }
+      hideAuthOverlay();
+      connectLive();
+      render();
+    } catch (err) {
+      $("authMsg").textContent = "Connection failed: " + err.message;
+    }
+  });
 
   // ---------------- boot ----------------
   setLive("reconnecting");
-  connectLive();
-  render();
+  (async function () {
+    await loadHealth();
+    if (!state.authRequired || getAuthToken()) { connectLive(); render(); }
+  })();
 })();
 </script>
+<div class="auth-backdrop" id="authOverlay" hidden>
+  <div class="auth-box" role="dialog" aria-modal="true" aria-labelledby="authTitle">
+    <h2 id="authTitle">Authentication required</h2>
+    <p>This sculta-gen server is protected by <code>SCULTA_GEN_AUTH_TOKEN</code>. Enter the server token to continue. It is stored only in this browser.</p>
+    <form id="authForm" autocomplete="off">
+      <input type="password" id="authTokenInput" placeholder="Server auth token" autocomplete="off" required>
+      <div class="msg err" id="authMsg" style="margin:0 0 10px"></div>
+      <div class="auth-actions">
+        <button type="submit" class="primary">Connect</button>
+      </div>
+    </form>
+  </div>
+</div>
 </body>
 </html>

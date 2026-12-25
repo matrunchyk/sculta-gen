@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import hmac
 import json
 import os
 import re
@@ -13,7 +14,7 @@ import uuid
 from importlib.resources import files
 from urllib.parse import urlparse, urlunparse
 
-from fastapi import Body, FastAPI, File, Form, HTTPException, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi import Body, FastAPI, File, Form, HTTPException, Request, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response
 
 from . import __version__
@@ -30,6 +31,7 @@ from .providers import (
     normalize_provider,
 )
 from .sculta_runner import EXPORT_FORMATS, ScultaNotFound, draw_blueprint, export_model, resolve_sculta, sculta_version
+from .worker_pool import WORKER_PROTOCOL_VERSION, WorkerRegistry
 
 ALLOWED_FILES = {
     "model.glb": "model/gltf-binary",
@@ -201,7 +203,7 @@ def _read_request(d: str) -> dict | None:
         return None
 
 
-def _request_to_options(d: str, req: dict) -> tuple[str, GenOptions] | tuple[None, None]:
+def _request_to_options(d: str, req: dict, *, worker_registry: WorkerRegistry | None = None) -> tuple[str, GenOptions] | tuple[None, None]:
     img_name = os.path.basename(str(req.get("image_filename") or ""))
     if not img_name:
         return None, None
@@ -223,6 +225,7 @@ def _request_to_options(d: str, req: dict) -> tuple[str, GenOptions] | tuple[Non
         postprocess=bool(True if req.get("postprocess") is None else req.get("postprocess")),
         lint_profile=req.get("lint_profile") or None,
         base_url=req.get("base_url") or None,
+        extra={"worker_registry": worker_registry} if (worker_registry is not None and normalize_provider(str(req.get("provider") or "")) == "worker") else {},
     )
     return img_path, opts
 
@@ -315,7 +318,42 @@ def _public(job: dict) -> dict:
 
 _SECRET_ENV_RE = re.compile(r"(KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|AUTH)", re.I)
 _AUTH_HEADER_RE = re.compile(r"(?i)\b(authorization|x-api-key|x-goog-api-key|api[-_]?key)\b(\s*[:=]\s*|\s+)([^\s,;'\"}]+(?:\s+[^\s,;'\"}]+)?)")
+_EXTRA_SECRETS: set[str] = set()
+_EXTRA_SECRETS_LOCK = threading.Lock()
 _BEARER_RE = re.compile(r"(?i)\b(bearer)\s+[A-Za-z0-9._~+/=-]{6,}")
+
+
+def register_runtime_secret(value: str) -> None:
+    """Register a runtime secret (e.g. CLI --auth-token) so scrub_secrets always redacts it."""
+    val = (value or "").strip()
+    if len(val) >= 4:
+        with _EXTRA_SECRETS_LOCK:
+            _EXTRA_SECRETS.add(val)
+
+
+def _extract_auth_token(headers, query_params) -> str:
+    auth = (headers.get("authorization") or "").strip()
+    if auth.lower().startswith("bearer "):
+        return auth[7:].strip()
+    xkey = (headers.get("x-api-key") or "").strip()
+    if xkey:
+        return xkey
+    return (query_params.get("token") or "").strip()
+
+
+def _token_matches(supplied: str, expected: str) -> bool:
+    if not expected:
+        return True
+    if not supplied:
+        return False
+    return hmac.compare_digest(supplied.encode("utf-8"), expected.encode("utf-8"))
+
+
+def _is_protected_http_path(path: str) -> bool:
+    for prefix in ("/jobs", "/queue", "/workers"):
+        if path == prefix or path.startswith(prefix + "/"):
+            return True
+    return False
 
 
 def scrub_secrets(text: str) -> str:
@@ -325,6 +363,8 @@ def scrub_secrets(text: str) -> str:
     for k, v in os.environ.items():
         if v and len(v) >= 6 and _SECRET_ENV_RE.search(k):
             vals.add(v)
+    with _EXTRA_SECRETS_LOCK:
+        vals.update(_EXTRA_SECRETS)
     for v in sorted(vals, key=len, reverse=True):
         if v in s_:
             s_ = s_.replace(v, "[REDACTED]")
@@ -406,7 +446,13 @@ def _run_job(
                     error=scrub_secrets(f"{type(e).__name__}: {e}")[:2000])
 
 
-def _is_provider_available(prov: str, base_url: str | None = None) -> tuple[bool, str]:
+def _is_provider_available(
+    prov: str,
+    base_url: str | None = None,
+    *,
+    worker_registry: WorkerRegistry | None = None,
+    allow_empty_workers: bool = False,
+) -> tuple[bool, str]:
     if prov in PROVIDERS:
         cls = PROVIDERS[prov]
         if cls().available:
@@ -421,16 +467,46 @@ def _is_provider_available(prov: str, base_url: str | None = None) -> tuple[bool
         if available_backends():
             return True, ""
         return False, "no supported CLI backend (codex, claude, agent) is installed on PATH"
+    if prov == "worker":
+        if allow_empty_workers:
+            return True, ""
+        if worker_registry is not None and worker_registry.summary()["workers_online"] > 0:
+            return True, ""
+        return False, "no remote workers connected; run 'sculta-gen connect' or upload with paused=true"
     return False, f"unknown provider {prov!r}"
 
 
-def create_app(jobs_root: str | None = None, workers: int | None = None, dashboard: bool = False) -> FastAPI:
+def create_app(
+    jobs_root: str | None = None,
+    workers: int | None = None,
+    dashboard: bool = False,
+    auth_token: str | None = None,
+    worker_cooldown_s: float = 900.0,
+    worker_slot_wait_s: float = 1800.0,
+) -> FastAPI:
     if jobs_root:
         os.environ["SCULTA_GEN_JOBS_DIR"] = jobs_root
     root_dir = os.path.abspath(jobs_dir())
     os.makedirs(root_dir, exist_ok=True)
     n_workers = max(1, workers or int(os.environ.get("SCULTA_GEN_WORKERS", "2")))
     dashboard = bool(dashboard)
+    expected_auth = (env_get("SCULTA_GEN_AUTH_TOKEN") if auth_token is None else str(auth_token)).strip()
+    if expected_auth:
+        register_runtime_secret(expected_auth)
+
+    def _publish_workers() -> None:
+        HUB.publish({
+            "type": "workers_update",
+            "workers": worker_registry.list_workers(),
+            "summary": worker_registry.summary(),
+        })
+
+    worker_registry = WorkerRegistry(
+        on_change=_publish_workers,
+        scrubber=scrub_secrets,
+        default_cooldown_s=worker_cooldown_s,
+        slot_wait_s=worker_slot_wait_s,
+    )
 
     cond = threading.Condition()
     q_state = _read_queue_state(root_dir)
@@ -502,7 +578,7 @@ def create_app(jobs_root: str | None = None, workers: int | None = None, dashboa
                 if job.get("status") != "queued":
                     continue
                 req = _read_request(d)
-                img_path, opts = _request_to_options(d, req) if req else (None, None)
+                img_path, opts = _request_to_options(d, req, worker_registry=worker_registry) if req else (None, None)
                 if not img_path or not opts:
                     _update_job(d, status="failed", stage="failed", finished_at=time.time(),
                                 error="missing request.json or input image")
@@ -520,6 +596,20 @@ def create_app(jobs_root: str | None = None, workers: int | None = None, dashboa
                 _publish_queue()
 
     app = FastAPI(title="sculta-gen", version=__version__)
+    app.state.worker_registry = worker_registry
+    app.state.auth_required = bool(expected_auth)
+
+    @app.middleware("http")
+    async def _auth_middleware(request: Request, call_next):
+        if expected_auth and _is_protected_http_path(request.url.path):
+            supplied = _extract_auth_token(request.headers, request.query_params)
+            if not _token_matches(supplied, expected_auth):
+                return JSONResponse(
+                    status_code=401,
+                    content={"detail": "invalid or missing auth token"},
+                    headers={"WWW-Authenticate": "Bearer"},
+                )
+        return await call_next(request)
 
     @app.on_event("startup")
     def _startup():
@@ -584,6 +674,9 @@ def create_app(jobs_root: str | None = None, workers: int | None = None, dashboa
             cfg["cli"] = True
         if env_get("SCULTA_GEN_OPENAI_BASE_URL", "SCULTA_OPENAI_BASE_URL", "OPENAI_BASE_URL"):
             cfg["openai-compat"] = True
+        w_sum = worker_registry.summary()
+        if w_sum["workers_online"] > 0:
+            cfg["worker"] = w_sum["workers_healthy"] > 0
         q_snap = _queue_snapshot()
         out = {
             "status": "ok",
@@ -593,8 +686,12 @@ def create_app(jobs_root: str | None = None, workers: int | None = None, dashboa
             "providers_configured": cfg,
             "jobs_dir": root_dir,
             "dashboard": dashboard,
+            "auth_required": bool(expected_auth),
             "version": __version__,
             "workers": n_workers,
+            "workers_online": w_sum["workers_online"],
+            "workers_healthy": w_sum["workers_healthy"],
+            "worker_backends": w_sum["backends_available"],
             "queue_paused": q_snap["paused"],
             "queue_counts": q_snap["counts"],
         }
@@ -602,6 +699,14 @@ def create_app(jobs_root: str | None = None, workers: int | None = None, dashboa
             out["cli_available"] = True
             out["cli_backends"] = cli_avail
         return out
+
+    # ---------------- Remote workers ----------------
+    @app.get("/workers")
+    def list_workers():
+        return {
+            "workers": worker_registry.list_workers(),
+            "summary": worker_registry.summary(),
+        }
 
     # ---------------- Queue & pool control ----------------
     @app.get("/queue")
@@ -698,8 +803,17 @@ def create_app(jobs_root: str | None = None, workers: int | None = None, dashboa
         prov = normalize_provider(provider)
         if prov not in ALL_PROVIDERS:
             raise HTTPException(status_code=400, detail=f"unknown provider; choose one of {list(ALL_PROVIDERS)}")
+        try:
+            start_paused_pre = parse_bool(paused, False)
+        except ValueError:
+            raise HTTPException(status_code=400, detail="paused must be true or false") from None
         clean_base_url = _sanitize_base_url(base_url)
-        ok_prov, prov_err = _is_provider_available(prov, clean_base_url)
+        ok_prov, prov_err = _is_provider_available(
+            prov,
+            clean_base_url,
+            worker_registry=worker_registry,
+            allow_empty_workers=start_paused_pre,
+        )
         if not ok_prov:
             raise HTTPException(status_code=400, detail=prov_err)
         if input_mode not in INPUT_MODES:
@@ -832,11 +946,22 @@ def create_app(jobs_root: str | None = None, workers: int | None = None, dashboa
 
     @app.websocket("/ws")
     async def ws_events(websocket: WebSocket, job_id: str | None = None):
+        if expected_auth:
+            supplied = _extract_auth_token(websocket.headers, websocket.query_params)
+            if not _token_matches(supplied, expected_auth):
+                await websocket.close(code=1008, reason="unauthorized")
+                return
         await websocket.accept()
         loop = asyncio.get_running_loop()
         q = HUB.subscribe(loop, job_id or None)
         try:
-            await websocket.send_json({"type": "hello", "version": __version__, "queue": _queue_snapshot()})
+            await websocket.send_json({
+                "type": "hello",
+                "version": __version__,
+                "queue": _queue_snapshot(),
+                "workers": worker_registry.list_workers(),
+                "workers_summary": worker_registry.summary(),
+            })
             while True:
                 getter = asyncio.ensure_future(q.get())
                 receiver = asyncio.ensure_future(websocket.receive())
@@ -853,6 +978,88 @@ def create_app(jobs_root: str | None = None, workers: int | None = None, dashboa
             pass
         finally:
             HUB.unsubscribe(q)
+
+    @app.websocket("/ws/worker")
+    async def ws_worker(websocket: WebSocket):
+        if expected_auth:
+            supplied = _extract_auth_token(websocket.headers, websocket.query_params)
+            if not _token_matches(supplied, expected_auth):
+                await websocket.close(code=1008, reason="unauthorized")
+                return
+        await websocket.accept()
+        session = None
+        writer_task = None
+        send_q: asyncio.Queue = asyncio.Queue(maxsize=2000)
+        try:
+            reg_raw = await asyncio.wait_for(websocket.receive_text(), timeout=15.0)
+            reg = json.loads(reg_raw)
+            if not isinstance(reg, dict) or reg.get("type") != "register":
+                await websocket.send_json({"type": "error", "error": "expected register message"})
+                await websocket.close(code=1002, reason="expected register")
+                return
+            loop = asyncio.get_running_loop()
+            try:
+                session = worker_registry.register(
+                    loop,
+                    send_q,
+                    worker_id=reg.get("worker_id"),
+                    name=reg.get("name"),
+                    backends=reg.get("backends"),
+                    default_backend=reg.get("default_backend"),
+                    default_model=reg.get("default_model"),
+                    concurrency=reg.get("concurrency") or 1,
+                    version=reg.get("version"),
+                )
+            except ValueError as ve:
+                await websocket.send_json({"type": "error", "error": str(ve)})
+                await websocket.close(code=1003, reason="invalid registration")
+                return
+            await websocket.send_json({
+                "type": "registered",
+                "worker_id": session.worker_id,
+                "server_version": __version__,
+                "protocol_version": WORKER_PROTOCOL_VERSION,
+            })
+            joined_backends = ",".join(session.backends)
+            print(
+                f"[worker {session.name}] connected id={session.worker_id} "
+                f"backends={joined_backends} concurrency={session.concurrency}",
+                flush=True,
+            )
+
+            async def _writer():
+                while True:
+                    item = await send_q.get()
+                    if item is None:
+                        return
+                    await websocket.send_json(item)
+
+            writer_task = asyncio.create_task(_writer())
+            while True:
+                raw = await websocket.receive_text()
+                try:
+                    msg = json.loads(raw)
+                except json.JSONDecodeError:
+                    continue
+                worker_registry.handle_message(session.worker_id, msg)
+        except (WebSocketDisconnect, RuntimeError, asyncio.TimeoutError):
+            pass
+        except Exception as exc:  # noqa: BLE001
+            print(scrub_secrets(f"[worker] ws error: {type(exc).__name__}: {exc}"), flush=True)
+        finally:
+            if writer_task is not None:
+                try:
+                    send_q.put_nowait(None)
+                except asyncio.QueueFull:
+                    pass
+                writer_task.cancel()
+                try:
+                    await writer_task
+                except (asyncio.CancelledError, Exception):
+                    pass
+            if session is not None:
+                worker_registry.unregister(session.worker_id, session=session)
+                print(f"[worker {session.name}] disconnected id={session.worker_id}", flush=True)
 
     @app.get("/jobs/{job_id}")
     def get_job(job_id: str):
