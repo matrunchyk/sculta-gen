@@ -97,8 +97,8 @@ class OpenAIProvider(BaseProvider):
 class OpenAICompatProvider(OpenAIProvider):
     """OpenAI-compatible endpoint provider (e.g., local sculta-gen bridge).
 
-    Uses base_url (or $SCULTA_GEN_OPENAI_BASE_URL / legacy $SCULTA_OPENAI_BASE_URL / $OPENAI_BASE_URL) and accepts
-    $SCULTA_GEN_BRIDGE_TOKEN (legacy $SCULTA_BRIDGE_TOKEN) or $OPENAI_API_KEY (or a harmless 'local' placeholder
+    Uses base_url (or $SCULTA_GEN_OPENAI_BASE_URL / $OPENAI_BASE_URL) and accepts
+    $SCULTA_GEN_BRIDGE_TOKEN or $OPENAI_API_KEY (or a harmless 'local' placeholder
     when pointing at an unauthenticated local bridge).
     """
     name = "openai-compat"
@@ -108,14 +108,14 @@ class OpenAICompatProvider(OpenAIProvider):
                  timeout: float = 1800.0, max_attempts: int = 4, transport=None):
         resolved_base = (
             base_url
-            or env_get("SCULTA_GEN_OPENAI_BASE_URL", "SCULTA_OPENAI_BASE_URL", "OPENAI_BASE_URL")
+            or env_get("SCULTA_GEN_OPENAI_BASE_URL", "OPENAI_BASE_URL")
             or ""
         ).strip() or None
         if api_key is not None:
             resolved_key = api_key
         else:
             resolved_key = (
-                env_get("SCULTA_GEN_BRIDGE_TOKEN", "SCULTA_BRIDGE_TOKEN")
+                env_get("SCULTA_GEN_BRIDGE_TOKEN")
                 or _os.environ.get("OPENAI_API_KEY")
                 or ("local" if resolved_base else "")
             )

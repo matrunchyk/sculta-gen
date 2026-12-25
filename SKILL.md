@@ -84,7 +84,7 @@ sculta-gen connect --server https://<ngrok-url> --token "$SCULTA_GEN_AUTH_TOKEN"
 - Upload paused: `POST /jobs` with `-F "paused=true"` (survives restarts via non-secret `request.json`).
 - Queue: `GET /queue`, `POST /queue/pause`, `POST /queue/resume`.
 - Jobs: `POST /jobs/<id>/pause`, `POST /jobs/<id>/resume`, `POST /jobs/resume-all`, `POST /jobs/pause-all`.
-- Env prefix: prefer `SCULTA_GEN_*` (legacy `SCULTA_*` aliases remain fallback-only).
+- Env prefix: use `SCULTA_GEN_*` only.
 
 ## One-Shot CLI Mode
 ```bash

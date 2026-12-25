@@ -108,7 +108,7 @@ def jobs_dir() -> str:
 
 
 def _auto_pause_enabled() -> bool:
-    raw = env_get("SCULTA_GEN_AUTO_PAUSE_ON_RATE_LIMIT", "SCULTA_AUTO_PAUSE_ON_RATE_LIMIT", default="true").strip().lower()
+    raw = env_get("SCULTA_GEN_AUTO_PAUSE_ON_RATE_LIMIT", default="true").strip().lower()
     return raw not in ("0", "false", "no", "off")
 
 
@@ -459,7 +459,7 @@ def _is_provider_available(
             return True, ""
         return False, f"{cls.env_key} is not set on the server"
     if prov == "openai-compat":
-        resolved = base_url or env_get("SCULTA_GEN_OPENAI_BASE_URL", "SCULTA_OPENAI_BASE_URL", "OPENAI_BASE_URL")
+        resolved = base_url or env_get("SCULTA_GEN_OPENAI_BASE_URL", "OPENAI_BASE_URL")
         if resolved:
             return True, ""
         return False, "base_url or SCULTA_GEN_OPENAI_BASE_URL is not set on the server"
@@ -672,7 +672,7 @@ def create_app(
         cli_avail = available_backends()
         if cli_avail:
             cfg["cli"] = True
-        if env_get("SCULTA_GEN_OPENAI_BASE_URL", "SCULTA_OPENAI_BASE_URL", "OPENAI_BASE_URL"):
+        if env_get("SCULTA_GEN_OPENAI_BASE_URL", "OPENAI_BASE_URL"):
             cfg["openai-compat"] = True
         w_sum = worker_registry.summary()
         if w_sum["workers_online"] > 0:

@@ -189,27 +189,27 @@ Enable with `--dashboard` or `SCULTA_GEN_DASHBOARD=1`. All live updates flow ove
 
 ## Environment variables (`SCULTA_GEN_*`)
 
-All `sculta-gen` settings use the canonical **`SCULTA_GEN_*`** prefix. Legacy `SCULTA_*` aliases remain supported as fallbacks when the canonical variable is unset or empty. (`SCULTA_BIN`, `SCULTA_REPO`, and `SCULTA_REF` belong to the upstream `sculta` binary.)
+All `sculta-gen` settings use the **`SCULTA_GEN_*`** prefix. (`SCULTA_BIN`, `SCULTA_REPO`, and `SCULTA_REF` belong to the upstream `sculta` binary.)
 
-| Variable | Default | Purpose | Legacy fallback |
-|---|---|---|---|
-| `SCULTA_GEN_AUTH_TOKEN` | unset (open) | Require bearer / `X-API-Key` / `?token=` auth on `/jobs*`, `/queue*`, `/workers*`, `/ws`, `/ws/worker` | — |
-| `SCULTA_GEN_SERVER_URL` | — | Default `--server` URL for `sculta-gen connect` | — |
-| `SCULTA_GEN_DASHBOARD` | off | `1` / `true` / `yes` enables `/dashboard` (`--dashboard` wins) | `SCULTA_DASHBOARD` |
-| `SCULTA_GEN_JOBS_DIR` | `/data/jobs` | Persistent job storage directory (also `--jobs-dir`) | — |
-| `SCULTA_GEN_WORKERS` | `2` | Concurrent generation jobs on the server (`--workers` overrides) | — |
-| `SCULTA_GEN_AUTO_PAUSE_ON_RATE_LIMIT` | `true` | Auto-pause queue & return job to `paused` when rate-limited (after worker failover) | `SCULTA_AUTO_PAUSE_ON_RATE_LIMIT` |
-| `SCULTA_GEN_OPENAI_BASE_URL` | — | Base URL for `openai-compat` (e.g. `http://host.docker.internal:8765/v1`) | `SCULTA_OPENAI_BASE_URL`, `OPENAI_BASE_URL` |
-| `SCULTA_GEN_BRIDGE_TOKEN` | unset (open) | Optional bearer token for `sculta-gen bridge` and `openai-compat` client | `SCULTA_BRIDGE_TOKEN` |
-| `SCULTA_GEN_CODEX_BIN` / `_CLAUDE_BIN` / `_AGENT_BIN` | `PATH` | Explicit CLI backend executable paths | `SCULTA_CODEX_BIN` / `_CLAUDE_BIN` / `_AGENT_BIN` |
-| `SCULTA_GEN_BLENDER_BIN` | `PATH` | Path to the `blender` binary | `SCULTA_BLENDER_BIN` |
-| `SCULTA_GEN_BLENDER_CONCURRENCY` | `1` | Max simultaneous headless Blender processes | `SCULTA_BLENDER_CONCURRENCY` |
-| `SCULTA_GEN_BLENDER_THREADS` | auto | Fixed Cycles render thread count per Blender process | `SCULTA_BLENDER_THREADS` |
-| `SCULTA_GEN_BLENDER_TIMEOUT` | `120` | Blender post-process timeout in seconds | `SCULTA_BLENDER_TIMEOUT` |
-| `SCULTA_GEN_LINT_PROFILE` | `visual` | Default `sculta lint --profile` (`general`, `mechanical`, `print`, `visual`) | `SCULTA_LINT_PROFILE` |
-| `SCULTA_GEN_PRICING_JSON` | built-in | Inline JSON or file path overriding USD cost estimates | `SCULTA_PRICING_JSON` |
-| `SCULTA_BIN` | `PATH` | Path to the upstream Rust `sculta` binary | — |
-| `OPENAI_API_KEY` / `ANTHROPIC_API_KEY` / `GEMINI_API_KEY` | — | Cloud API keys (also `GOOGLE_API_KEY`) | — |
+| Variable | Default | Purpose |
+|---|---|---|
+| `SCULTA_GEN_AUTH_TOKEN` | unset (open) | Require bearer / `X-API-Key` / `?token=` auth on `/jobs*`, `/queue*`, `/workers*`, `/ws`, `/ws/worker` |
+| `SCULTA_GEN_SERVER_URL` | — | Default `--server` URL for `sculta-gen connect` |
+| `SCULTA_GEN_DASHBOARD` | off | `1` / `true` / `yes` enables `/dashboard` (`--dashboard` wins) |
+| `SCULTA_GEN_JOBS_DIR` | `/data/jobs` | Persistent job storage directory (also `--jobs-dir`) |
+| `SCULTA_GEN_WORKERS` | `2` | Concurrent generation jobs on the server (`--workers` overrides) |
+| `SCULTA_GEN_AUTO_PAUSE_ON_RATE_LIMIT` | `true` | Auto-pause queue & return job to `paused` when rate-limited (after worker failover) |
+| `SCULTA_GEN_OPENAI_BASE_URL` | — | Base URL for `openai-compat` (e.g. `http://host.docker.internal:8765/v1`); falls back to the standard `OPENAI_BASE_URL` |
+| `SCULTA_GEN_BRIDGE_TOKEN` | unset (open) | Optional bearer token for `sculta-gen bridge` and `openai-compat` client |
+| `SCULTA_GEN_CODEX_BIN` / `_CLAUDE_BIN` / `_AGENT_BIN` | `PATH` | Explicit CLI backend executable paths |
+| `SCULTA_GEN_BLENDER_BIN` | `PATH` | Path to the `blender` binary |
+| `SCULTA_GEN_BLENDER_CONCURRENCY` | `1` | Max simultaneous headless Blender processes |
+| `SCULTA_GEN_BLENDER_THREADS` | auto | Fixed Cycles render thread count per Blender process |
+| `SCULTA_GEN_BLENDER_TIMEOUT` | `120` | Blender post-process timeout in seconds |
+| `SCULTA_GEN_LINT_PROFILE` | `visual` | Default `sculta lint --profile` (`general`, `mechanical`, `print`, `visual`) |
+| `SCULTA_GEN_PRICING_JSON` | built-in | Inline JSON or file path overriding USD cost estimates |
+| `SCULTA_BIN` | `PATH` | Path to the upstream Rust `sculta` binary |
+| `OPENAI_API_KEY` / `ANTHROPIC_API_KEY` / `GEMINI_API_KEY` | — | Cloud API keys (also `GOOGLE_API_KEY`) |
 
 ## HTTP API reference
 

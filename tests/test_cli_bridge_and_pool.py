@@ -305,8 +305,8 @@ def test_bridge_rate_limit_429_and_bearer_auth():
 
 def test_openai_compat_provider_uses_bridge_without_openai_key(monkeypatch, png_path):
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
-    monkeypatch.delenv("SCULTA_BRIDGE_TOKEN", raising=False)
-    monkeypatch.setenv("SCULTA_OPENAI_BASE_URL", "http://bridge.local/v1")
+    monkeypatch.delenv("SCULTA_GEN_BRIDGE_TOKEN", raising=False)
+    monkeypatch.setenv("SCULTA_GEN_OPENAI_BASE_URL", "http://bridge.local/v1")
 
     def fake_runner(model_spec, messages, **kwargs):
         on_chunk = kwargs.get("on_chunk")
@@ -442,7 +442,7 @@ def test_server_persistence_across_restart(tmp_path, monkeypatch, png_path):
 
 def test_server_auto_pause_on_rate_limit(tmp_path, monkeypatch, png_path):
     monkeypatch.setenv("OPENAI_API_KEY", "x")
-    monkeypatch.setenv("SCULTA_AUTO_PAUSE_ON_RATE_LIMIT", "true")
+    monkeypatch.setenv("SCULTA_GEN_AUTO_PAUSE_ON_RATE_LIMIT", "true")
 
     def boom_rl(img, opts, progress=None, log=None):
         raise RateLimitError("codex: weekly limit reached", retry_after=120.0)

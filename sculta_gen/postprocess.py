@@ -16,7 +16,7 @@ from PIL import Image, ImageDraw
 
 from .env import env_get
 
-DEFAULT_TIMEOUT_S = float(env_get("SCULTA_GEN_BLENDER_TIMEOUT", "SCULTA_BLENDER_TIMEOUT", default="120"))
+DEFAULT_TIMEOUT_S = float(env_get("SCULTA_GEN_BLENDER_TIMEOUT", default="120"))
 DEFAULT_SAMPLES = 16
 
 _version_cache: dict[str, str | None] = {}
@@ -31,7 +31,7 @@ _sem_size: int | None = None
 def blender_concurrency() -> int:
     """Max simultaneous Blender processes in this server/CLI process (SCULTA_GEN_BLENDER_CONCURRENCY, default 1)."""
     try:
-        n = int(env_get("SCULTA_GEN_BLENDER_CONCURRENCY", "SCULTA_BLENDER_CONCURRENCY", default="1"))
+        n = int(env_get("SCULTA_GEN_BLENDER_CONCURRENCY", default="1"))
     except ValueError:
         n = 1
     return max(1, n)
@@ -39,7 +39,7 @@ def blender_concurrency() -> int:
 
 def blender_threads() -> int | None:
     """Optional fixed Cycles thread count (SCULTA_GEN_BLENDER_THREADS); None means Blender AUTO."""
-    v = env_get("SCULTA_GEN_BLENDER_THREADS", "SCULTA_BLENDER_THREADS")
+    v = env_get("SCULTA_GEN_BLENDER_THREADS")
     if not v:
         return None
     try:
@@ -83,8 +83,8 @@ class blender_slot:
 
 
 def resolve_blender(explicit: str | None = None) -> str | None:
-    """Blender binary: explicit > $SCULTA_GEN_BLENDER_BIN > $SCULTA_BLENDER_BIN > PATH. None when not installed."""
-    for cand in (explicit, env_get("SCULTA_GEN_BLENDER_BIN", "SCULTA_BLENDER_BIN")):
+    """Blender binary: explicit > $SCULTA_GEN_BLENDER_BIN > PATH. None when not installed."""
+    for cand in (explicit, env_get("SCULTA_GEN_BLENDER_BIN")):
         if cand:
             p = shutil.which(cand) or (cand if os.path.isfile(cand) else None)
             return os.path.abspath(p) if p and os.access(p, os.X_OK) else None

@@ -12,7 +12,5 @@ services:
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       # set SCULTA_GEN_DASHBOARD=1 to enable the web UI at http://localhost:8000/dashboard
-      # (legacy SCULTA_DASHBOARD is still honoured as a fallback)
       SCULTA_GEN_DASHBOARD: ${SCULTA_GEN_DASHBOARD:-}
-      SCULTA_DASHBOARD: ${SCULTA_DASHBOARD:-}
     restart: unless-stopped

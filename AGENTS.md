@@ -3,7 +3,7 @@
 Architecture, invariants, and workflow guide for coding agents working on `sculta-gen`.
 
 ## Architecture Overview
-- `sculta_gen/env.py` — canonical `SCULTA_GEN_*` env lookup (`env_get`) with legacy `SCULTA_*` fallback. (`SCULTA_BIN`, `SCULTA_REPO`, `SCULTA_REF` belong to upstream `sculta`.)
+- `sculta_gen/env.py` — `SCULTA_GEN_*` env lookup (`env_get`). (`SCULTA_BIN`, `SCULTA_REPO`, `SCULTA_REF` belong to upstream `sculta`.)
 - `sculta_gen/cli.py` — CLI entry point (`sculta-gen`): one-shot generation, `--serve` (`--dashboard`, `--auth-token`), `sculta-gen bridge`, and `sculta-gen connect`.
 - `sculta_gen/cli_backends.py` — shared headless CLI subscription runner (`codex`, `claude`, `agent`), temp-dir multimodal image unpacking (cleaned in `finally`), streaming deltas, `cancel_event` subprocess abort, and `CLIRateLimitError` detection with `retry_after` parsing.
 - `sculta_gen/bridge.py` — local OpenAI-compatible HTTP bridge (`GET /health`, `GET /v1/models`, `POST /v1/chat/completions` SSE + JSON + HTTP 429 `Retry-After` + optional Bearer token).

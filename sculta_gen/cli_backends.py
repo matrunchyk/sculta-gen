@@ -25,9 +25,9 @@ BACKEND_ALIASES = {
     "grok": "agent",
 }
 _BIN_ENV = {
-    "codex": (("SCULTA_GEN_CODEX_BIN", "SCULTA_CODEX_BIN"), ("codex",)),
-    "claude": (("SCULTA_GEN_CLAUDE_BIN", "SCULTA_CLAUDE_BIN"), ("claude",)),
-    "agent": (("SCULTA_GEN_AGENT_BIN", "SCULTA_AGENT_BIN"), ("agent", "cursor-agent")),
+    "codex": ("SCULTA_GEN_CODEX_BIN", ("codex",)),
+    "claude": ("SCULTA_GEN_CLAUDE_BIN", ("claude",)),
+    "agent": ("SCULTA_GEN_AGENT_BIN", ("agent", "cursor-agent")),
 }
 _EFFORT_RE = re.compile(r"^[a-zA-Z0-9_-]{1,24}$")
 _DATA_URL_RE = re.compile(r"^data:image/([a-zA-Z0-9.+-]+);base64,(.+)$", re.S)
@@ -149,8 +149,8 @@ def parse_model_spec(spec: str | None, default_backend: str = "codex") -> tuple[
 
 def resolve_backend_bin(backend: str) -> str | None:
     b = normalize_backend(backend)
-    env_vars, names = _BIN_ENV[b]
-    explicit = env_get(*env_vars)
+    env_var, names = _BIN_ENV[b]
+    explicit = env_get(env_var)
     if explicit:
         found = shutil.which(explicit) or (explicit if os.path.isfile(explicit) and os.access(explicit, os.X_OK) else None)
         return found

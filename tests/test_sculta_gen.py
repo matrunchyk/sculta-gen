@@ -252,12 +252,12 @@ def test_dashboard_enabled(tmp_path, monkeypatch):
 
 def test_dashboard_cli_flag_and_env(monkeypatch):
     from sculta_gen.cli import build_parser, resolve_dashboard
-    monkeypatch.delenv("SCULTA_DASHBOARD", raising=False)
+    monkeypatch.delenv("SCULTA_GEN_DASHBOARD", raising=False)
     assert resolve_dashboard(build_parser().parse_args(["--serve"]).dashboard) is False
     for v in ("1", "true", "YES", "yes"):
-        monkeypatch.setenv("SCULTA_DASHBOARD", v)
+        monkeypatch.setenv("SCULTA_GEN_DASHBOARD", v)
         assert resolve_dashboard(build_parser().parse_args(["--serve"]).dashboard) is True
-    monkeypatch.setenv("SCULTA_DASHBOARD", "0")
+    monkeypatch.setenv("SCULTA_GEN_DASHBOARD", "0")
     assert resolve_dashboard(build_parser().parse_args(["--serve"]).dashboard) is False
     assert resolve_dashboard(build_parser().parse_args(["--serve", "--dashboard"]).dashboard) is True
 
@@ -739,7 +739,7 @@ def test_server_serves_rig_json(client):
 
 # ---------------- v0.4.0: cost estimation ----------------
 def test_pricing_known_model_and_cached_discount(monkeypatch):
-    monkeypatch.delenv("SCULTA_PRICING_JSON", raising=False)
+    monkeypatch.delenv("SCULTA_GEN_PRICING_JSON", raising=False)
     from sculta_gen.pricing import cost_breakdown, estimate_cost, get_pricing
     assert get_pricing("openai", "gpt-6.1-terra")["input"] == 1.00
     # 10k input of which 4k cached, 2k output: 6000*1.00 + 4000*0.05 + 2000*5.00 per 1M
@@ -762,7 +762,7 @@ def test_pricing_known_model_and_cached_discount(monkeypatch):
 
 
 def test_pricing_unknown_model_is_none(monkeypatch):
-    monkeypatch.delenv("SCULTA_PRICING_JSON", raising=False)
+    monkeypatch.delenv("SCULTA_GEN_PRICING_JSON", raising=False)
     from sculta_gen.pricing import cost_breakdown, estimate_cost, get_pricing
     assert get_pricing("openai", "totally-unknown-model") is None
     assert estimate_cost("openai", "totally-unknown-model", {"input_tokens": 10, "output_tokens": 10}) is None
@@ -778,22 +778,22 @@ def test_pricing_unknown_model_is_none(monkeypatch):
 
 def test_pricing_override_env(monkeypatch, tmp_path):
     from sculta_gen.pricing import estimate_cost, get_pricing
-    monkeypatch.setenv("SCULTA_PRICING_JSON", json.dumps({"openai": {"gpt-6-luna": {"input": 1, "cached_input": 1, "output": 1}},
+    monkeypatch.setenv("SCULTA_GEN_PRICING_JSON", json.dumps({"openai": {"gpt-6-luna": {"input": 1, "cached_input": 1, "output": 1}},
                                                           "my-model": {"input": 2, "output": 6}}))
     assert get_pricing("openai", "gpt-6-luna")["input"] == 1
     assert estimate_cost("openai", "gpt-6-luna", {"input_tokens": 1_000_000, "output_tokens": 0}) == pytest.approx(1.0)
     assert estimate_cost("openai", "my-model", {"input_tokens": 500_000, "output_tokens": 500_000}) == pytest.approx(4.0)
     f = tmp_path / "prices.json"
     f.write_text(json.dumps({"anthropic": {"custom-claude": {"input": 3, "cached": 0.3, "output": 9}}}))
-    monkeypatch.setenv("SCULTA_PRICING_JSON", str(f))
+    monkeypatch.setenv("SCULTA_GEN_PRICING_JSON", str(f))
     assert get_pricing("anthropic", "custom-claude")["cached_input"] == 0.3
     assert get_pricing("openai", "gpt-6.1-terra")["input"] == 1.00  # built-ins still available
-    monkeypatch.setenv("SCULTA_PRICING_JSON", "{broken")
+    monkeypatch.setenv("SCULTA_GEN_PRICING_JSON", "{broken")
     assert get_pricing("openai", "gpt-6.1-terra")["input"] == 1.00
 
 
 def test_pipeline_metrics_cost_breakdown(monkeypatch):
-    monkeypatch.delenv("SCULTA_PRICING_JSON", raising=False)
+    monkeypatch.delenv("SCULTA_GEN_PRICING_JSON", raising=False)
     from sculta_gen.pipeline import _annotate_costs
     m = {"provider": "openai", "model": "gpt-6.1-terra",
          "calls": [{"tag": "v1", "input_tokens": 1000, "cached_tokens": 0, "output_tokens": 1000, "elapsed_s": 2},
@@ -1125,7 +1125,7 @@ def test_connectivity_detects_floating_parts_with_nested_groups(tmp_path):
 
 def test_pricing_astra(monkeypatch):
     from sculta_gen.pricing import get_pricing
-    monkeypatch.delenv("SCULTA_PRICING_JSON", raising=False)
+    monkeypatch.delenv("SCULTA_GEN_PRICING_JSON", raising=False)
     assert get_pricing("openai", "gpt-6.3-astra") == {"input": 8.00, "cached_input": 0.40, "output": 40.00}
 
 
@@ -1203,7 +1203,7 @@ def test_postprocess_clean_env_has_no_secrets(tmp_path, monkeypatch):
 
 def test_postprocess_missing_blender_falls_back(tmp_path, monkeypatch):
     from sculta_gen import postprocess
-    monkeypatch.setenv("SCULTA_BLENDER_BIN", str(tmp_path / "no-such-blender"))
+    monkeypatch.setenv("SCULTA_GEN_BLENDER_BIN", str(tmp_path / "no-such-blender"))
     assert postprocess.resolve_blender(None) is None
     st = postprocess.run_blender_post(str(tmp_path / "in.glb"), str(tmp_path / "out.glb"))
     assert st["ok"] is False and "not installed" in st["error"]
@@ -1331,7 +1331,7 @@ def test_health_reports_blender(client):
 
 @needs_sculta
 def test_pipeline_fallback_when_blender_absent(tmp_path, png, monkeypatch):
-    monkeypatch.setenv("SCULTA_BLENDER_BIN", str(tmp_path / "missing-blender"))
+    monkeypatch.setenv("SCULTA_GEN_BLENDER_BIN", str(tmp_path / "missing-blender"))
     m, out, calls, logs = _pipeline_with_responses(tmp_path, png, monkeypatch, [PY_OK], iters=1)
     assert m["status"] == "completed"
     assert m["postprocess"] is True
@@ -1356,7 +1356,7 @@ def test_pipeline_postprocess_disabled(tmp_path, png, monkeypatch):
 def test_pipeline_postprocess_with_fake_blender(tmp_path, png, monkeypatch):
     from sculta_gen.rig import read_glb
     fb = _fake_blender(tmp_path)
-    monkeypatch.setenv("SCULTA_BLENDER_BIN", fb)
+    monkeypatch.setenv("SCULTA_GEN_BLENDER_BIN", fb)
     m, out, calls, logs = _pipeline_with_responses(tmp_path, png, monkeypatch, [PY_OK], iters=1)
     assert m["status"] == "completed"
     st = m["postprocess_stats"]
@@ -1382,7 +1382,7 @@ def test_dashboard_has_postprocess_and_room_environment():
 def test_blender_semaphore_limits_concurrency(monkeypatch):
     import threading as th
     from sculta_gen import postprocess
-    monkeypatch.setenv("SCULTA_BLENDER_CONCURRENCY", "1")
+    monkeypatch.setenv("SCULTA_GEN_BLENDER_CONCURRENCY", "1")
     postprocess._sem = None
     assert postprocess.blender_concurrency() == 1
     active = {"now": 0, "max": 0}
@@ -1405,20 +1405,20 @@ def test_blender_semaphore_limits_concurrency(monkeypatch):
         x.join()
     assert active["max"] == 1
     assert any("waiting for a free Blender slot" in l for l in logs)
-    monkeypatch.setenv("SCULTA_BLENDER_CONCURRENCY", "0")
+    monkeypatch.setenv("SCULTA_GEN_BLENDER_CONCURRENCY", "0")
     assert postprocess.blender_concurrency() == 1
-    monkeypatch.setenv("SCULTA_BLENDER_CONCURRENCY", "bad")
+    monkeypatch.setenv("SCULTA_GEN_BLENDER_CONCURRENCY", "bad")
     assert postprocess.blender_concurrency() == 1
-    monkeypatch.delenv("SCULTA_BLENDER_THREADS", raising=False)
+    monkeypatch.delenv("SCULTA_GEN_BLENDER_THREADS", raising=False)
     assert postprocess.blender_threads() is None
-    monkeypatch.setenv("SCULTA_BLENDER_THREADS", "3")
+    monkeypatch.setenv("SCULTA_GEN_BLENDER_THREADS", "3")
     assert postprocess.blender_threads() == 3
     postprocess._sem = None
 
 
 def test_health_reports_blender_concurrency(client, monkeypatch):
     c = client[0]
-    monkeypatch.setenv("SCULTA_BLENDER_CONCURRENCY", "2")
+    monkeypatch.setenv("SCULTA_GEN_BLENDER_CONCURRENCY", "2")
     h = c.get("/health").json()
     assert h["blender_concurrency"] == 2 and "blender_threads" in h
 
@@ -1503,7 +1503,7 @@ def test_run_lint_real_binary(tmp_path):
 
 @needs_sculta_v070
 def test_pipeline_lint_files_metadata_and_prompt(tmp_path, png, monkeypatch):
-    monkeypatch.setenv("SCULTA_LINT_PROFILE", "general")  # seated overlap is reported by the general profile
+    monkeypatch.setenv("SCULTA_GEN_LINT_PROFILE", "general")  # seated overlap is reported by the general profile
     bad = F + "sculta\n" + LINT_BAD + F
     good = F + "sculta\n" + LINT_GOOD + F
     m, out, calls, logs = _pipeline_with_responses(tmp_path, png, monkeypatch, [bad, good], iters=2,
@@ -1836,12 +1836,12 @@ def test_dsl_extrude_plane_and_fillet2d_syntax():
 
 def test_lint_profile_normalization(monkeypatch):
     from sculta_gen.sculta_runner import normalize_lint_profile, run_lint
-    monkeypatch.delenv("SCULTA_LINT_PROFILE", raising=False)
+    monkeypatch.delenv("SCULTA_GEN_LINT_PROFILE", raising=False)
     assert normalize_lint_profile(None) == "visual"
     assert normalize_lint_profile("") == "visual"
     assert normalize_lint_profile("prop") == "visual" and normalize_lint_profile("ASSET") == "visual"
     assert normalize_lint_profile("Mechanical") == "mechanical" and normalize_lint_profile("dfm") == "print"
-    monkeypatch.setenv("SCULTA_LINT_PROFILE", "general")
+    monkeypatch.setenv("SCULTA_GEN_LINT_PROFILE", "general")
     assert normalize_lint_profile(None) == "general"
     assert normalize_lint_profile("visual") == "visual"  # explicit argument wins over the env
     with pytest.raises(ValueError):
@@ -1851,7 +1851,7 @@ def test_lint_profile_normalization(monkeypatch):
 
 def test_run_lint_passes_profile_flag(tmp_path, monkeypatch):
     from sculta_gen.sculta_runner import run_lint
-    monkeypatch.delenv("SCULTA_LINT_PROFILE", raising=False)
+    monkeypatch.delenv("SCULTA_GEN_LINT_PROFILE", raising=False)
     fake = tmp_path / "fakeculta"
     fake.write_text("#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$(dirname \"$0\")/args.txt\"\n"
                     "echo '{\"clean\": true, \"contacts\": [], \"findings\": [], \"warnings\": []}'\n")
@@ -1916,7 +1916,7 @@ def test_real_sculta_v051_dsl_features(tmp_path):
 @needs_sculta_v070
 def test_real_sculta_lint_profile_visual(tmp_path, monkeypatch):
     from sculta_gen.sculta_runner import run_lint
-    monkeypatch.delenv("SCULTA_LINT_PROFILE", raising=False)
+    monkeypatch.delenv("SCULTA_GEN_LINT_PROFILE", raising=False)
     seat = tmp_path / "seat.sculta"
     seat.write_text("p1 = box(20, 20, 10, at=(0, 0, 5))\np2 = cyl(1.2, 4, at=(0, 0, 9.5))\n")
     general = run_lint(str(seat), binary=SCULTA_V070, profile="general")
