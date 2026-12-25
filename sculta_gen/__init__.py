@@ -1,2 +1,2 @@
 """sculta-gen: image -> .sculta -> .glb generation via LLM providers."""
-__version__ = "0.10.1"
+__version__ = "0.11.0"

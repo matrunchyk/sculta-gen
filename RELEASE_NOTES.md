@@ -1,5 +1,11 @@
 # Release Notes
 
+## v0.11.0 (2026-12-25)
+
+### Features
+
+- add sculta-gen connect reverse-bridge workers, server auth token, and OSS docs polish (e92ad91)
+
 ## v0.10.1 (2026-12-25)
 
 ### Fixes
