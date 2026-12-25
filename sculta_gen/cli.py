@@ -7,13 +7,14 @@ import os
 import sys
 
 from . import __version__
+from .env import env_get
 
 
 def resolve_dashboard(flag: bool | None) -> bool:
-    """--dashboard wins when given; otherwise SCULTA_DASHBOARD=1/true/yes/on enables the UI."""
+    """--dashboard wins when given; otherwise SCULTA_GEN_DASHBOARD=1/true/yes/on (legacy SCULTA_DASHBOARD) enables the UI."""
     if flag is not None:
         return bool(flag)
-    return os.environ.get("SCULTA_DASHBOARD", "").strip().lower() in ("1", "true", "yes", "on")
+    return env_get("SCULTA_GEN_DASHBOARD", "SCULTA_DASHBOARD").strip().lower() in ("1", "true", "yes", "on")
 
 
 EXPORT_CHOICES = ("stl", "step", "3mf", "usdz", "obj", "svg")
@@ -47,7 +48,7 @@ def build_bridge_parser() -> argparse.ArgumentParser:
     p.add_argument("--host", default="127.0.0.1", help="bridge bind host (default 127.0.0.1)")
     p.add_argument("--port", type=int, default=8765, help="bridge bind port (default 8765)")
     p.add_argument("--token", default=None,
-                   help="optional bearer token (else $SCULTA_BRIDGE_TOKEN; default none)")
+                   help="optional bearer token (else $SCULTA_GEN_BRIDGE_TOKEN, legacy $SCULTA_BRIDGE_TOKEN; default none)")
     p.add_argument("--default-backend", choices=["codex", "claude", "agent"], default="codex",
                    help="default CLI backend when model omits prefix (default codex)")
     p.add_argument("--concurrency", type=int, default=1,
@@ -89,7 +90,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--no-postprocess", action="store_true",
                    help="skip the headless Blender post-process (bevel, smooth normals, PBR polish, Cycles studio "
                         "render); enabled by default, falls back to raw sculta output when Blender is not installed")
-    p.add_argument("--blender-bin", default=None, help="path to the Blender binary (else $SCULTA_BLENDER_BIN, else PATH)")
+    p.add_argument("--blender-bin", default=None, help="path to the Blender binary (else $SCULTA_GEN_BLENDER_BIN, legacy $SCULTA_BLENDER_BIN, else PATH)")
     p.add_argument("--serve", action="store_true", help="run the FastAPI HTTP service")
     p.add_argument("--host", default="0.0.0.0", help="server host (default 0.0.0.0)")
     p.add_argument("--port", type=int, default=8000, help="server port (default 8000)")
@@ -97,13 +98,13 @@ def build_parser() -> argparse.ArgumentParser:
                    help="server jobs directory (default /data/jobs)")
     p.add_argument("--workers", type=int, default=2, help="server concurrent generation jobs (default 2)")
     p.add_argument("--dashboard", action="store_true", default=None,
-                   help="with --serve: enable the /dashboard web UI (default off; or set SCULTA_DASHBOARD=1)")
+                   help="with --serve: enable the /dashboard web UI (default off; or set SCULTA_GEN_DASHBOARD=1)")
     p.add_argument("--export", action="append", default=[], metavar="FMT",
                    help="also export the final model.sculta to extra formats in the output directory: "
                         "stl, step, 3mf, usdz, obj, svg (3-view blueprint). Comma-separated or repeated, "
                         "e.g. --export stl,step,svg or --export stl --export svg")
     p.add_argument("--lint-profile", choices=["general", "mechanical", "print", "visual", "prop", "asset"], default=None,
-                   help="sculta lint --profile preset (default: $SCULTA_LINT_PROFILE or visual, which allows small "
+                   help="sculta lint --profile preset (default: $SCULTA_GEN_LINT_PROFILE or visual, which allows small "
                         "seated hardware overlaps typical of props/assets; prop/asset are aliases of visual)")
     p.add_argument("--version", action="version", version=f"sculta-gen {__version__}")
     return p
@@ -120,7 +121,7 @@ def _run_bridge(argv: list[str]) -> int:
     print(
         f"sculta-gen bridge v{__version__} listening on http://{args.host}:{args.port} "
         f"(default={args.default_backend}, available={avail or ['none']}, "
-        f"concurrency={max(1, args.concurrency)}, auth={'on' if (args.token or os.environ.get('SCULTA_BRIDGE_TOKEN')) else 'off'})",
+        f"concurrency={max(1, args.concurrency)}, auth={'on' if (args.token or env_get('SCULTA_GEN_BRIDGE_TOKEN', 'SCULTA_BRIDGE_TOKEN')) else 'off'})",
         flush=True,
     )
     app = create_bridge_app(

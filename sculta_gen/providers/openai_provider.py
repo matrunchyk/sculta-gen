@@ -5,6 +5,7 @@ import json
 from typing import Iterable
 
 from .base import BaseProvider, ProviderError, ProviderResult, b64_file, iter_sse
+from ..env import env_get
 
 
 def convert_messages(messages: list[dict]) -> list[dict]:
@@ -96,26 +97,25 @@ class OpenAIProvider(BaseProvider):
 class OpenAICompatProvider(OpenAIProvider):
     """OpenAI-compatible endpoint provider (e.g., local sculta-gen bridge).
 
-    Uses base_url (or $SCULTA_OPENAI_BASE_URL / $OPENAI_BASE_URL) and accepts
-    $SCULTA_BRIDGE_TOKEN or $OPENAI_API_KEY (or a harmless 'local' placeholder
+    Uses base_url (or $SCULTA_GEN_OPENAI_BASE_URL / legacy $SCULTA_OPENAI_BASE_URL / $OPENAI_BASE_URL) and accepts
+    $SCULTA_GEN_BRIDGE_TOKEN (legacy $SCULTA_BRIDGE_TOKEN) or $OPENAI_API_KEY (or a harmless 'local' placeholder
     when pointing at an unauthenticated local bridge).
     """
     name = "openai-compat"
-    env_key = "SCULTA_OPENAI_BASE_URL"
+    env_key = "SCULTA_GEN_OPENAI_BASE_URL"
 
     def __init__(self, api_key: str | None = None, base_url: str | None = None,
                  timeout: float = 1800.0, max_attempts: int = 4, transport=None):
         resolved_base = (
             base_url
-            or _os.environ.get("SCULTA_OPENAI_BASE_URL")
-            or _os.environ.get("OPENAI_BASE_URL")
+            or env_get("SCULTA_GEN_OPENAI_BASE_URL", "SCULTA_OPENAI_BASE_URL", "OPENAI_BASE_URL")
             or ""
         ).strip() or None
         if api_key is not None:
             resolved_key = api_key
         else:
             resolved_key = (
-                _os.environ.get("SCULTA_BRIDGE_TOKEN")
+                env_get("SCULTA_GEN_BRIDGE_TOKEN", "SCULTA_BRIDGE_TOKEN")
                 or _os.environ.get("OPENAI_API_KEY")
                 or ("local" if resolved_base else "")
             )
@@ -128,7 +128,7 @@ class OpenAICompatProvider(OpenAIProvider):
 
     def build_request(self, system, messages, model, max_tokens=None, effort=None):
         if not self.base_url:
-            raise ProviderError("openai-compat: base_url / SCULTA_OPENAI_BASE_URL is not set")
+            raise ProviderError("openai-compat: base_url / SCULTA_GEN_OPENAI_BASE_URL is not set")
         url, headers, body = super().build_request(system, messages, model, max_tokens, effort)
         # Keep Authorization header if token present, else omit cleanly when empty
         if not self.api_key:
@@ -137,7 +137,7 @@ class OpenAICompatProvider(OpenAIProvider):
 
     def generate_full(self, system, messages, model, max_tokens=None, effort=None, on_progress=None):
         if not self.base_url:
-            raise ProviderError("openai-compat: base_url / SCULTA_OPENAI_BASE_URL is not set")
+            raise ProviderError("openai-compat: base_url / SCULTA_GEN_OPENAI_BASE_URL is not set")
         if not self.api_key:
             self.api_key = "local"
         return super().generate_full(system, messages, model, max_tokens, effort, on_progress=on_progress)

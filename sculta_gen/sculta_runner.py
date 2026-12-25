@@ -10,6 +10,8 @@ import subprocess
 
 from PIL import Image, ImageDraw, ImageFont
 
+from .env import env_get
+
 
 class ScultaNotFound(RuntimeError):
     pass
@@ -322,9 +324,9 @@ DEFAULT_LINT_PROFILE = "visual"  # prop/asset generation: small seated hardware 
 
 
 def normalize_lint_profile(profile: str | None) -> str:
-    """Canonical lint profile name. None/"" -> $SCULTA_LINT_PROFILE, else DEFAULT_LINT_PROFILE (visual)."""
+    """Canonical lint profile name. None/"" -> $SCULTA_GEN_LINT_PROFILE (legacy $SCULTA_LINT_PROFILE), else DEFAULT_LINT_PROFILE (visual)."""
     if profile is None or str(profile).strip() == "":
-        profile = os.environ.get("SCULTA_LINT_PROFILE", "").strip() or DEFAULT_LINT_PROFILE
+        profile = env_get("SCULTA_GEN_LINT_PROFILE", "SCULTA_LINT_PROFILE") or DEFAULT_LINT_PROFILE
     p = str(profile).strip().lower()
     p = LINT_PROFILE_ALIASES.get(p, p)
     if p not in LINT_PROFILES:
@@ -391,7 +393,7 @@ def run_lint(sculta_path: str, binary: str | None = None, timeout: int = 300, ru
     {"available": False, "status": "unavailable", ...}.
 
     profile (sculta 0.5.1): general | mechanical | print | visual (aliases prop/asset -> visual). None uses
-    $SCULTA_LINT_PROFILE, else "visual", the prop/asset preset that keeps the contact graph but does not
+    $SCULTA_GEN_LINT_PROFILE, else "visual", the prop/asset preset that keeps the contact graph but does not
     flag small seated hardware overlaps. A binary without --profile is retried without the flag."""
     try:
         prof = normalize_lint_profile(profile)

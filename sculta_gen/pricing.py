@@ -6,7 +6,7 @@ numbers are the per-token prices implied by the billed raw cost recorded in the
 Cursor Gemini 4 benchmark runs (they solve exactly to these round values).
 
 A model that is not in the table is never priced: cost functions return None.
-Users can override or extend the table with SCULTA_PRICING_JSON, either a path to
+Users can override or extend the table with SCULTA_GEN_PRICING_JSON (legacy SCULTA_PRICING_JSON), either a path to
 a JSON file or inline JSON, e.g.
   {"openai": {"my-model": {"input": 1.0, "cached_input": 0.1, "output": 4.0}}}
 or without the provider level: {"my-model": {"input": 1.0, "output": 4.0}}.
@@ -14,7 +14,8 @@ or without the provider level: {"my-model": {"input": 1.0, "output": 4.0}}.
 from __future__ import annotations
 
 import json
-import os
+
+from .env import env_get
 
 # provider -> model -> {"input", "cached_input", "output", optional "cache_write"}
 PRICING: dict[str, dict[str, dict[str, float]]] = {
@@ -59,7 +60,7 @@ def _norm_price(p) -> dict | None:
 
 
 def _overrides() -> dict[str, dict[str, dict]]:
-    raw = os.environ.get("SCULTA_PRICING_JSON", "").strip()
+    raw = env_get("SCULTA_GEN_PRICING_JSON", "SCULTA_PRICING_JSON")
     if not raw:
         return {}
     try:

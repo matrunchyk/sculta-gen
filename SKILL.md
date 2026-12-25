@@ -13,7 +13,7 @@ docker run -d --name sculta-gen -p 8000:8000 \
   -v sculta-jobs:/data \
   -e OPENAI_API_KEY="$OPENAI_API_KEY" \
   -e SCULTA_GEN_WORKERS=2 \
-  -e SCULTA_BLENDER_CONCURRENCY=1 \
+  -e SCULTA_GEN_BLENDER_CONCURRENCY=1 \
   matrunchyk/sculta-gen:latest --serve --dashboard
 ```
 - Health check: `GET http://localhost:8000/health` (reports `version`, `blender_available`, `blender_concurrency`, `workers`, configured providers).
@@ -62,7 +62,7 @@ Run on the host where `codex`, `claude`, or `agent` is authenticated:
 ```bash
 sculta-gen bridge --host 0.0.0.0 --port 8765 --default-backend codex
 ```
-Connect Docker `sculta-gen` with `-e SCULTA_OPENAI_BASE_URL=http://host.docker.internal:8765/v1` and submit jobs with `provider=openai-compat`, `model=codex` (or `codex/<model>`, `claude`, `agent`). For native runs without Docker, use `--provider cli --model codex`.
+Connect Docker `sculta-gen` with `-e SCULTA_GEN_OPENAI_BASE_URL=http://host.docker.internal:8765/v1` and submit jobs with `provider=openai-compat`, `model=codex` (or `codex/<model>`, `claude`, `agent`). For native runs without Docker, use `--provider cli --model codex`. Optional bridge auth: `SCULTA_GEN_BRIDGE_TOKEN`. Legacy `SCULTA_*` aliases (e.g. `SCULTA_OPENAI_BASE_URL`) still work as fallbacks, but prefer the `SCULTA_GEN_*` names.
 
 ## Persistent Job Pool & Queue Control
 - Upload paused: `POST /jobs` with `-F "paused=true"` (survives restarts via non-secret `request.json`).

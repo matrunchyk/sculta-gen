@@ -46,7 +46,7 @@ class GenOptions:
     postprocess: bool = True  # headless Blender post-process (bevel, normals, PBR, Cycles studio render)
     blender_bin: str | None = None
     blender_timeout: float = BLENDER_TIMEOUT_S
-    lint_profile: str | None = None  # sculta lint --profile; None -> $SCULTA_LINT_PROFILE or "visual"
+    lint_profile: str | None = None  # sculta lint --profile; None -> $SCULTA_GEN_LINT_PROFILE or "visual"
     base_url: str | None = None  # optional OpenAI-compatible base URL (e.g. local bridge)
     extra: dict = field(default_factory=dict)
 

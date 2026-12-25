@@ -4,7 +4,6 @@ from __future__ import annotations
 import asyncio
 import hmac
 import json
-import os
 import threading
 import time
 import uuid
@@ -14,6 +13,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from . import __version__
+from .env import env_get
 from .cli_backends import (
     BACKENDS,
     CLIBackendError,
@@ -77,7 +77,7 @@ def create_bridge_app(
     backend_detector: Callable[[], dict[str, dict[str, Any]]] | None = None,
 ) -> FastAPI:
     def_backend = normalize_backend(default_backend)
-    expected_token = (token if token is not None else os.environ.get("SCULTA_BRIDGE_TOKEN", "")).strip()
+    expected_token = (token if token is not None else env_get("SCULTA_GEN_BRIDGE_TOKEN", "SCULTA_BRIDGE_TOKEN")).strip()
     max_conc = max(1, int(concurrency or 1))
     sem = threading.Semaphore(max_conc)
     runner = backend_runner or run_cli_backend

@@ -17,6 +17,7 @@ from fastapi import Body, FastAPI, File, Form, HTTPException, UploadFile, WebSoc
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response
 
 from . import __version__
+from .env import env_get
 from .cli_backends import CLIRateLimitError, available_backends, is_rate_limit_text
 from .pipeline import GenOptions, INPUT_MODES, generate_model
 from .postprocess import blender_concurrency, blender_threads, blender_version, parse_bool, resolve_blender
@@ -105,7 +106,7 @@ def jobs_dir() -> str:
 
 
 def _auto_pause_enabled() -> bool:
-    raw = os.environ.get("SCULTA_AUTO_PAUSE_ON_RATE_LIMIT", "true").strip().lower()
+    raw = env_get("SCULTA_GEN_AUTO_PAUSE_ON_RATE_LIMIT", "SCULTA_AUTO_PAUSE_ON_RATE_LIMIT", default="true").strip().lower()
     return raw not in ("0", "false", "no", "off")
 
 
@@ -412,10 +413,10 @@ def _is_provider_available(prov: str, base_url: str | None = None) -> tuple[bool
             return True, ""
         return False, f"{cls.env_key} is not set on the server"
     if prov == "openai-compat":
-        resolved = base_url or os.environ.get("SCULTA_OPENAI_BASE_URL") or os.environ.get("OPENAI_BASE_URL")
+        resolved = base_url or env_get("SCULTA_GEN_OPENAI_BASE_URL", "SCULTA_OPENAI_BASE_URL", "OPENAI_BASE_URL")
         if resolved:
             return True, ""
-        return False, "base_url or SCULTA_OPENAI_BASE_URL is not set on the server"
+        return False, "base_url or SCULTA_GEN_OPENAI_BASE_URL is not set on the server"
     if prov == "cli":
         if available_backends():
             return True, ""
@@ -581,7 +582,7 @@ def create_app(jobs_root: str | None = None, workers: int | None = None, dashboa
         cli_avail = available_backends()
         if cli_avail:
             cfg["cli"] = True
-        if os.environ.get("SCULTA_OPENAI_BASE_URL") or os.environ.get("OPENAI_BASE_URL"):
+        if env_get("SCULTA_GEN_OPENAI_BASE_URL", "SCULTA_OPENAI_BASE_URL", "OPENAI_BASE_URL"):
             cfg["openai-compat"] = True
         q_snap = _queue_snapshot()
         out = {

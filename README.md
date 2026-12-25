@@ -20,7 +20,7 @@
 
 - **Parametric Python CAD builder.** The model writes a concise `build.py` on top of the `sculta_dsl` helper library (`box`, `cyl`, `rivets`, `line_array`, `ring_array`, `track_loop`, `mirror_x`, `group`, `pivot`, ...), which generates the `.sculta` script. It runs in a sandboxed subprocess (`python -I`, stripped environment without API keys, 15 s timeout, 4 MB output cap); build and compile errors go back to the model for up to `--max-repairs` fixes (default 3).
 - **Floating-part connectivity check.** After every iteration the compiled GLB is analysed in world space (including nested groups, pivots and instances). Disconnected parts are reported with their nearest part, gap and Sculta Z-up coordinates, and fed into the next refinement iteration.
-- **Sculta lint.** Every compiled iteration also runs `sculta lint --scene --json --profile visual` (the prop/asset preset of sculta 0.5.1, which keeps the contact graph but allows small seated hardware overlaps; override with `--lint-profile general|mechanical|print|visual`, the `lint_profile` form field of `POST /jobs`, or `SCULTA_LINT_PROFILE`), which reports part intersections, self-intersections, thin walls, floating shells and grazing contacts. Results are saved as `iterations/vN_lint.json` and `lint.json`; actionable findings are fed into the next refinement prompt, and the dashboard shows a `Lint: OK` / `Lint: N intersections` badge next to the connectivity badge.
+- **Sculta lint.** Every compiled iteration also runs `sculta lint --scene --json --profile visual` (the prop/asset preset of sculta 0.5.1, which keeps the contact graph but allows small seated hardware overlaps; override with `--lint-profile general|mechanical|print|visual`, the `lint_profile` form field of `POST /jobs`, or `SCULTA_GEN_LINT_PROFILE`), which reports part intersections, self-intersections, thin walls, floating shells and grazing contacts. Results are saved as `iterations/vN_lint.json` and `lint.json`; actionable findings are fed into the next refinement prompt, and the dashboard shows a `Lint: OK` / `Lint: N intersections` badge next to the connectivity badge.
 - **Expanded sculta 0.5.1 language coverage.** The cheat sheet and `sculta_dsl` cover the sculta 0.5.1 additions `map_surface` (wrap/project details such as ribs, knurling and `text3d` onto curved surfaces), `extrude2d(..., plane="xy"|"xz"|"yz")`, per-corner `fillet2d([(x, y, r), ...])` including open polylines, plus smooth booleans (`smooth_add`, `smooth_cut`, `smooth_intersect`), `deform` / `solidify`, `gear`, `thread`, `capsule`, `nurbs`, `facets`, 2D booleans, face ops, `ior=` / `double_sided=`, bevel selectors, stdlib macros, mesh ops (`repair`, `decimate`, `unwrap`, `vcolor`, `tangents`) and motion contracts (`swing_clear`, `slide_clear`, `clearance`, `grounded`).
 - **CAD and 3D-print exports.** STL, STEP, 3MF, USDZ and OBJ plus a 3-view SVG blueprint with callouts, generated on demand from `model.sculta` (HTTP API, CLI `--export`, dashboard download chips).
 - **Mesh repair fallback.** When strict compilation fails on a geometry invariant, the relaxed `--no-strict` GLB is passed through `sculta convert --repair` when that keeps the node names and does not worsen the mesh.
@@ -59,7 +59,7 @@ docker run -d --name sculta-gen -p 8000:8000 -v "$PWD/data:/data" \
 # open http://localhost:8000/dashboard
 ```
 
-With Docker Compose: `SCULTA_DASHBOARD=1 docker compose up -d`.
+With Docker Compose: `SCULTA_GEN_DASHBOARD=1 docker compose up -d`.
 
 **One-shot CLI**
 
@@ -120,7 +120,7 @@ curl -s -o model.glb http://localhost:8000/jobs/<job_id>/files/model.glb
   </tr>
 </table>
 
-The dashboard is off by default; enable it with `--dashboard` or `SCULTA_DASHBOARD=1`.
+The dashboard is off by default; enable it with `--dashboard` or `SCULTA_GEN_DASHBOARD=1`.
 
 - **Jobs** (`/dashboard`): job cards with thumbnails, status, provider/model, iteration, cost and connectivity badge; **+ New Job** modal with drag-and-drop or paste.
 - **Job detail** (`/dashboard/jobs/{job_id}`): **Input vs Render**, **3D Preview** (orbit, grid, wireframe, auto-rotate, Rig Controls for motion, spin, lights and paint) and **Iterations** tabs, downloads, metrics, cost breakdown and a live log panel.
@@ -144,13 +144,17 @@ Blender post-processing keeps every object name, parent/child hierarchy and pivo
 | `ANTHROPIC_API_KEY` | — | Anthropic API key |
 | `GEMINI_API_KEY` / `GOOGLE_API_KEY` | — | Google Gemini API key |
 | `SCULTA_GEN_WORKERS` | `2` | Concurrent generation jobs in the server thread pool. The `sculta-gen` CLI entrypoint applies `--workers` (default `2`), which overrides this variable |
-| `SCULTA_BLENDER_CONCURRENCY` | `1` | Max simultaneous Blender processes; other jobs wait for a slot (logged in `job.log`) |
-| `SCULTA_BLENDER_THREADS` | auto (all cores) | Fixed Cycles render thread count per Blender process |
-| `SCULTA_DASHBOARD` | off | `1` / `true` / `yes` enables the web UI (an explicit `--dashboard` wins) |
-| `SCULTA_PRICING_JSON` | built-in table | Price overrides (JSON file path or inline JSON) for cost estimates |
+| `SCULTA_GEN_BLENDER_CONCURRENCY` | `1` | Max simultaneous Blender processes; other jobs wait for a slot (logged in `job.log`) |
+| `SCULTA_GEN_BLENDER_THREADS` | auto (all cores) | Fixed Cycles render thread count per Blender process |
+| `SCULTA_GEN_DASHBOARD` | off | `1` / `true` / `yes` enables the web UI (an explicit `--dashboard` wins) |
+| `SCULTA_GEN_PRICING_JSON` | built-in table | Price overrides (JSON file path or inline JSON) for cost estimates |
 | `SCULTA_GEN_JOBS_DIR` | `/data/jobs` | Job storage directory (also `--jobs-dir`) |
-| `SCULTA_BIN` / `SCULTA_BLENDER_BIN` | `PATH` | Paths to the `sculta` and `blender` binaries |
-| `SCULTA_BLENDER_TIMEOUT` | `120` | Blender pass timeout in seconds |
+| `SCULTA_BIN` / `SCULTA_GEN_BLENDER_BIN` | `PATH` | Paths to the `sculta` and `blender` binaries |
+| `SCULTA_GEN_BLENDER_TIMEOUT` | `120` | Blender pass timeout in seconds |
+
+Other `sculta-gen` settings: `SCULTA_GEN_BRIDGE_TOKEN` (optional bearer token for `sculta-gen bridge`, also sent by the `openai-compat` provider), `SCULTA_GEN_OPENAI_BASE_URL` (OpenAI-compatible base URL for `openai-compat`, e.g. the local bridge; falls back to `OPENAI_BASE_URL`), `SCULTA_GEN_AUTO_PAUSE_ON_RATE_LIMIT` (default `true`), and `SCULTA_GEN_CODEX_BIN` / `SCULTA_GEN_CLAUDE_BIN` / `SCULTA_GEN_AGENT_BIN` (explicit CLI backend binaries).
+
+All `sculta-gen` settings use the `SCULTA_GEN_*` prefix. The legacy `SCULTA_*` names from earlier releases (`SCULTA_DASHBOARD`, `SCULTA_LINT_PROFILE`, `SCULTA_BLENDER_*`, `SCULTA_PRICING_JSON`, `SCULTA_OPENAI_BASE_URL`, `SCULTA_BRIDGE_TOKEN`, `SCULTA_AUTO_PAUSE_ON_RATE_LIMIT`, `SCULTA_CODEX_BIN`, `SCULTA_CLAUDE_BIN`, `SCULTA_AGENT_BIN`) remain supported as fallbacks and are used only when the canonical `SCULTA_GEN_*` variable is unset or empty. `SCULTA_BIN` (and the Docker build args `SCULTA_REPO` / `SCULTA_REF`) refer to the upstream `sculta` binary and keep their names.
 
 `GET /health` reports `workers`, `dashboard`, `blender_available`, `blender_version`, `blender_concurrency` and `blender_threads`.
 
@@ -200,7 +204,7 @@ Run the OpenAI-compatible bridge on your host (where the CLI is logged in — no
 ```bash
 sculta-gen bridge --host 0.0.0.0 --port 8765 --default-backend codex
 # Optional bearer auth:
-SCULTA_BRIDGE_TOKEN=secret sculta-gen bridge --host 0.0.0.0 --port 8765 --default-backend codex
+SCULTA_GEN_BRIDGE_TOKEN=secret sculta-gen bridge --host 0.0.0.0 --port 8765 --default-backend codex
 ```
 
 Bridge endpoints: `GET /health`, `GET /v1/models`, `POST /v1/chat/completions` (SSE streaming and non-streaming; returns HTTP `429` with `Retry-After` on subscription rate limits).
@@ -210,8 +214,8 @@ Then connect Dockerized `sculta-gen` (on macOS Docker Desktop, `host.docker.inte
 ```bash
 docker run -d --name sculta-gen -p 8000:8000 \
   -v sculta-jobs:/data \
-  -e SCULTA_OPENAI_BASE_URL=http://host.docker.internal:8765/v1 \
-  -e SCULTA_AUTO_PAUSE_ON_RATE_LIMIT=true \
+  -e SCULTA_GEN_OPENAI_BASE_URL=http://host.docker.internal:8765/v1 \
+  -e SCULTA_GEN_AUTO_PAUSE_ON_RATE_LIMIT=true \
   matrunchyk/sculta-gen:latest --serve --dashboard
 ```
 
@@ -236,7 +240,7 @@ Upload a batch of images as `paused` jobs and let the worker pool drain them on 
   - `POST /queue/pause` / `POST /queue/resume` — persist global queue pause in `<jobs_dir>/queue_state.json`
   - `POST /jobs/{job_id}/pause` / `POST /jobs/{job_id}/resume` — per-job `queued` ⇄ `paused`
   - `POST /jobs/resume-all` / `POST /jobs/pause-all` — bulk transitions (FIFO creation order)
-- `SCULTA_AUTO_PAUSE_ON_RATE_LIMIT` (default `true`): when a job hits HTTP `429` or subscription quota exhaustion, the global queue pauses automatically and that job returns to `paused` with a `status_note` so it can be resumed cleanly later.
+- `SCULTA_GEN_AUTO_PAUSE_ON_RATE_LIMIT` (default `true`): when a job hits HTTP `429` or subscription quota exhaustion, the global queue pauses automatically and that job returns to `paused` with a `status_note` so it can be resumed cleanly later.
 - `/dashboard` adds multi-file upload, an **Add paused (to pool)** checkbox, a queue status/control bar, **Start** / **Pause** per-job buttons, and a `Paused` status filter.
 
 ## Development and agent docs
