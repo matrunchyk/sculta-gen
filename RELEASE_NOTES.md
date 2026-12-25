@@ -1,5 +1,11 @@
 # Release Notes
 
+## v0.12.3 (2026-12-25)
+
+### Fixes
+
+- wait for worker reconnect and pause jobs instead of failing the queue (c439782)
+
 ## v0.12.2 (2026-12-25)
 
 ### Fixes
