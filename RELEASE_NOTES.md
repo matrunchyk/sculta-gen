@@ -1,5 +1,11 @@
 # Release Notes
 
+## v0.12.2 (2026-12-25)
+
+### Fixes
+
+- show dashboard Settings only to admin tokens (025ec67)
+
 ## v0.12.1 (2026-12-25)
 
 ### Fixes
