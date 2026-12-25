@@ -1,5 +1,11 @@
 # Release Notes
 
+## v0.10.0 (2026-12-25)
+
+### Features
+
+- add CLI subscription bridge, native cli provider, and persistent paused job pool (6da700a)
+
 ## v0.9.3 (2026-12-25)
 
 ### Fixes
