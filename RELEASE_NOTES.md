@@ -1,5 +1,11 @@
 # Release Notes
 
+## v0.9.1 (2026-12-25)
+
+### Fixes
+
+- **docker:** install python3-numpy for Debian arm64 Blender glTF addon (9ed7260)
+
 ## v0.9.0 (2026-12-25)
 
 ### Features
