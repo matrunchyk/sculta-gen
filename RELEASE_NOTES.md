@@ -1,5 +1,15 @@
 # Release Notes
 
+## v0.11.3 (2026-12-25)
+
+### Fixes
+
+- serve uploaded input image preview for paused and queued jobs (bdc648c)
+
+### Other
+
+- set OPENAI_API_KEY in input preview tests for CI (71b2282)
+
 ## v0.11.2 (2026-12-25)
 
 ### Fixes
