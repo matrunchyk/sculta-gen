@@ -1,5 +1,11 @@
 # Release Notes
 
+## v0.10.1 (2026-12-25)
+
+### Fixes
+
+- standardize sculta-gen environment variables to SCULTA_GEN_* prefix with SCULTA_* fallback (aff2d41)
+
 ## v0.10.0 (2026-12-25)
 
 ### Features
