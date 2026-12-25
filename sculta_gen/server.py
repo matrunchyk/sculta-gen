@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import hmac
 import json
+import mimetypes
 import os
 import re
 import shutil
@@ -12,6 +13,7 @@ import time
 import traceback
 import uuid
 from importlib.resources import files
+from pathlib import Path
 from urllib.parse import urlparse, urlunparse
 
 from fastapi import Body, FastAPI, File, Form, HTTPException, Request, UploadFile, WebSocket, WebSocketDisconnect
@@ -142,6 +144,86 @@ def _safe_path(d: str, *parts: str) -> str | None:
     if p != base and not p.startswith(base + os.sep):
         return None
     return p
+
+
+_INPUT_IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".tif", ".tiff")
+_INPUT_IMAGE_MIME = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".gif": "image/gif",
+    ".bmp": "image/bmp",
+    ".tif": "image/tiff",
+    ".tiff": "image/tiff",
+}
+
+
+def _direct_child_file(job_dir: Path, name: str) -> Path | None:
+    """Return job_dir/name if it is a regular file located directly inside job_dir (no traversal/symlink escape)."""
+    if not name or name in (".", "..") or "/" in name or "\\" in name or os.sep in name:
+        return None
+    try:
+        base = job_dir.resolve()
+        resolved = (job_dir / name).resolve()
+    except OSError:
+        return None
+    if resolved.parent != base:
+        return None
+    if not resolved.is_file():
+        return None
+    return resolved
+
+
+def _resolve_job_input_image(job_dir: Path) -> Path | None:
+    """Locate the best input preview image for a job.
+
+    Prefers the pipeline's normalized copy (`out/input_normalized.png`, written once the job
+    starts), then falls back to the originally uploaded file (`input.<ext>`) so paused/queued
+    jobs that never started still have a preview.
+    """
+    job_dir = Path(job_dir)
+    try:
+        base = job_dir.resolve()
+    except OSError:
+        return None
+    # 1) normalized input (pipeline writes it to <job>/out/, but also accept <job>/ root)
+    for cand, expected_parent in (
+        (job_dir / "out" / "input_normalized.png", base / "out"),
+        (job_dir / "input_normalized.png", base),
+    ):
+        try:
+            resolved = cand.resolve()
+        except OSError:
+            continue
+        if resolved.parent == expected_parent and resolved.is_file():
+            return resolved
+    # 2) original upload recorded in request.json
+    names: list[str] = []
+    req = _read_request(str(job_dir))
+    if req:
+        recorded = os.path.basename(str(req.get("image_filename") or ""))
+        if recorded and Path(recorded).suffix.lower() in _INPUT_IMAGE_EXTS:
+            names.append(recorded)
+    # 3) any input.<ext> file in the job dir
+    for ext in _INPUT_IMAGE_EXTS:
+        if "input" + ext not in names:
+            names.append("input" + ext)
+    for name in names:
+        found = _direct_child_file(job_dir, name)
+        if found is not None and found.suffix.lower() in _INPUT_IMAGE_EXTS:
+            return found
+    return None
+
+
+def _input_image_media_type(path: Path) -> str:
+    ext = path.suffix.lower()
+    if ext in _INPUT_IMAGE_MIME:
+        return _INPUT_IMAGE_MIME[ext]
+    guessed, _enc = mimetypes.guess_type(path.name)
+    if guessed and guessed.startswith("image/"):
+        return guessed
+    return "application/octet-stream"
 
 
 def _read_job(d: str) -> dict:
@@ -312,6 +394,11 @@ def _public(job: dict) -> dict:
         p = _safe_path(d, "out", name)
         if p and os.path.isfile(p):
             files[name] = f"/jobs/{jid}/files/{name}"
+    try:
+        if _resolve_job_input_image(Path(d)) is not None:
+            files["input"] = f"/jobs/{jid}/input"
+    except Exception:  # noqa: BLE001
+        pass
     out["files"] = files
     return out
 
@@ -1065,6 +1152,20 @@ def create_app(
     def get_job(job_id: str):
         d = _job_dir(job_id)
         return _public(_read_job(d))
+
+    @app.get("/jobs/{job_id}/input")
+    def get_job_input(job_id: str):
+        d = _job_dir(job_id)
+        p = _resolve_job_input_image(Path(d))
+        if p is None:
+            raise HTTPException(status_code=404, detail="input image not available")
+        return FileResponse(
+            str(p),
+            media_type=_input_image_media_type(p),
+            filename=p.name,
+            content_disposition_type="inline",
+            headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"},
+        )
 
     @app.get("/jobs/{job_id}/files/{filename}")
     def get_file(job_id: str, filename: str):

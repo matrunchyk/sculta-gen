@@ -891,7 +891,7 @@
       var a = el("a", "jcard"); a.href = "/dashboard/jobs/" + encodeURIComponent(j.job_id); a.setAttribute("data-link", "");
       var f = j.files || {};
       var th = el("div", "thumbs");
-      th.appendChild(thumb(f["input_normalized.png"], "input"));
+      th.appendChild(thumb(f["input_normalized.png"] || f["input"], "input"));
       th.appendChild(thumb(f["preview_sheet.png"], "render", "sheet"));
       a.appendChild(th);
       var body = el("div", "jbody");
@@ -1131,7 +1131,7 @@
     if (j.error) { eb.hidden = false; eb.textContent = j.error; } else { eb.hidden = true; }
 
     var f = j.files || {};
-    setImg("imgInput", "phInput", "lnkInput", f["input_normalized.png"] || "", "shownInput");
+    setImg("imgInput", "phInput", "lnkInput", f["input_normalized.png"] || f["input"] || "", "shownInput");
     setImg("imgSheet", "phSheet", "lnkSheet", f["preview_sheet.png"] || "", "shownSheet");
 
     var dl = $("downloads"); dl.replaceChildren();
