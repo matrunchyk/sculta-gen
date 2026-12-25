@@ -241,8 +241,8 @@ jobs:
             printf -- '- Multi-arch manifest digest: `%s`\n\n' "$DIGEST"
             printf '```bash\ndocker pull %s/sculta-gen:%s\n```\n' "$USER" "$VERSION"
           } > release_publish.md
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release edit "$TAG" --notes-file release_publish.md
+          if gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release edit "$TAG" -R "$GITHUB_REPOSITORY" --notes-file release_publish.md
           else
-            gh release create "$TAG" --title "$TAG" --notes-file release_publish.md
+            gh release create "$TAG" -R "$GITHUB_REPOSITORY" --title "$TAG" --notes-file release_publish.md
           fi
