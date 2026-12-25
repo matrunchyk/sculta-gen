@@ -104,6 +104,11 @@ curl -s -o model.glb http://localhost:8000/jobs/<job_id>/files/model.glb
 
 ## Dashboard and renders
 
+<p align="center">
+  <img src="docs/dashboard-demo.gif" alt="Dashboard 3D preview: orbiting the excavator, opening the cab door, toggling the headlights, and moving the boom, arm and bucket" width="100%">
+</p>
+<p align="center"><sub>Interactive dashboard preview: orbit, cab door, headlights, boom, arm and bucket</sub></p>
+
 <table>
   <tr>
     <td width="60%"><img src="docs/dashboard-3d.png" alt="Dashboard job page: Three.js 3D preview with Rig Controls"></td>
