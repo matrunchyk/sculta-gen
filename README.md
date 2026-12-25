@@ -47,7 +47,7 @@ flowchart LR
 
 ## Quick start
 
-Pull the image (or build it locally with `docker build -t sculta-gen:latest .`). API keys are passed only at runtime as environment variables and are never baked into the image.
+Pull the multi-arch image (`linux/amd64` and `linux/arm64` — native on Apple Silicon Macs, no Rosetta emulation needed) or build it locally with `docker build -t sculta-gen:latest .`. API keys are passed only at runtime as environment variables and are never baked into the image.
 
 **HTTP service with the dashboard**
 
@@ -213,7 +213,7 @@ Releases are automated from [Conventional Commits](https://www.conventionalcommi
 | Any `fix`, `perf` or `refactor` | patch |
 | Only `docs`, `chore`, `ci`, `test`, `style`, `build` or non-conventional commits | no release |
 
-When a release is due, the workflow runs `pytest`, bumps `pyproject.toml` and `sculta_gen/__init__.py`, prepends categorized notes to `RELEASE_NOTES.md`, commits `chore(release): vX.Y.Z [skip release]`, tags `vX.Y.Z`, pushes `matrunchyk/sculta-gen:X.Y.Z` and `:latest` to Docker Hub, and creates the GitHub Release.
+When a release is due, the workflow runs `pytest`, bumps `pyproject.toml` and `sculta_gen/__init__.py`, prepends categorized notes to `RELEASE_NOTES.md`, commits `chore(release): vX.Y.Z [skip release]`, tags `vX.Y.Z`, builds and pushes the multi-arch (`linux/amd64` + `linux/arm64`) `matrunchyk/sculta-gen:X.Y.Z` and `:latest` images to Docker Hub on native runners, and creates the GitHub Release.
 
 To push to `main` without releasing, add `[skip release]`, `[no-release]` or `[norelease]` to the HEAD commit message (case-insensitive). A manual run of **Release & Docker Hub** can override the bump (`auto`, `patch`, `minor`, `major`), but the skip markers still apply.
 

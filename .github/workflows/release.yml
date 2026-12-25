@@ -54,7 +54,7 @@ jobs:
       - name: Run pytest
         run: pytest -q
 
-  release:
+  tag:
     needs: [plan, test]
     if: needs.plan.outputs.should_release == 'true'
     runs-on: ubuntu-latest
@@ -70,10 +70,16 @@ jobs:
           PREVIOUS_TAG: ${{ needs.plan.outputs.previous_tag }}
         run: python3 .github/scripts/release_plan.py apply --version "$VERSION" --previous-tag "$PREVIOUS_TAG"
 
+      - name: Upload release body
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-body
+          path: release_body.md
+          retention-days: 1
+
       - name: Commit release and push tag
         env:
           TAG: ${{ needs.plan.outputs.tag }}
-          VERSION: ${{ needs.plan.outputs.version }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -82,6 +88,25 @@ jobs:
           git tag -a "$TAG" -m "$TAG"
           git push origin HEAD:main
           git push origin "$TAG"
+
+  build:
+    needs: [plan, tag]
+    if: needs.plan.outputs.should_release == 'true'
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - platform: linux/amd64
+            arch: amd64
+            runner: ubuntu-latest
+          - platform: linux/arm64
+            arch: arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.tag }}
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
@@ -92,17 +117,113 @@ jobs:
           username: ${{ vars.DOCKERHUB_USERNAME || 'matrunchyk' }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
-      - name: Build and push Docker image
-        id: docker
+      - name: Build local image for smoke test (${{ matrix.platform }})
         uses: docker/build-push-action@v6
         with:
           context: .
+          platforms: ${{ matrix.platform }}
+          load: true
+          tags: sculta-gen:smoke
+          cache-from: type=gha,scope=${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.arch }}
+
+      - name: Smoke test container (${{ matrix.platform }})
+        run: |
+          docker run --rm --entrypoint /bin/sh sculta-gen:smoke -euxc '
+            uname -m
+            sculta --version
+            blender --background --version
+            sculta-gen --help >/dev/null
+            mkdir -p /tmp/smoke/tiles
+            printf "%s\n" \
+              "body = box(1.0, 0.8, 0.5, z0=0) | mat(color=(0.2, 0.5, 0.8), roughness=0.35)" \
+              "cap = cyl(0.22, 0.25, z0=0.5) | mat(color=(0.85, 0.85, 0.9), metallic=0.8, roughness=0.2)" \
+              > /tmp/smoke/scene.sculta
+            sculta eval --scene /tmp/smoke/scene.sculta --out /tmp/smoke/raw.glb
+            BP_SCRIPT=$(python3 -c "import sculta_gen, os; print(os.path.join(os.path.dirname(sculta_gen.__file__), \"assets\", \"blender_post.py\"))")
+            blender --background --factory-startup --python "$BP_SCRIPT" -- \
+              /tmp/smoke/raw.glb /tmp/smoke/post.glb /tmp/smoke/sheet.png \
+              --tiles-dir /tmp/smoke/tiles --samples 4 --json-stats /tmp/smoke/stats.json
+            cat /tmp/smoke/stats.json
+            test -s /tmp/smoke/post.glb
+            for i in 0 1 2 3; do test -s "/tmp/smoke/tiles/tile${i}.png"; done
+            echo "SMOKE_TEST_OK"
+          '
+
+      - name: Push image by digest (${{ matrix.platform }})
+        id: docker_push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: ${{ matrix.platform }}
           push: true
-          tags: |
-            ${{ vars.DOCKERHUB_USERNAME || 'matrunchyk' }}/sculta-gen:${{ needs.plan.outputs.version }}
-            ${{ vars.DOCKERHUB_USERNAME || 'matrunchyk' }}/sculta-gen:latest
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          outputs: type=image,name=${{ vars.DOCKERHUB_USERNAME || 'matrunchyk' }}/sculta-gen,push-by-digest=true,name-canonical=true,push=true
+          cache-from: type=gha,scope=${{ matrix.arch }}
+
+      - name: Export digest
+        run: |
+          mkdir -p /tmp/digests
+          digest="${{ steps.docker_push.outputs.digest }}"
+          touch "/tmp/digests/${digest#sha256:}"
+
+      - name: Upload digest artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: digests-${{ matrix.arch }}
+          path: /tmp/digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+  merge:
+    needs: [plan, build]
+    if: needs.plan.outputs.should_release == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download digest artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: /tmp/digests
+          pattern: digests-*
+          merge-multiple: true
+
+      - name: Download release body
+        uses: actions/download-artifact@v4
+        with:
+          name: release-body
+          path: .
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Login to Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ vars.DOCKERHUB_USERNAME || 'matrunchyk' }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Create and push multi-arch manifest
+        id: manifest
+        env:
+          IMAGE: ${{ vars.DOCKERHUB_USERNAME || 'matrunchyk' }}/sculta-gen
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          set -eux
+          cd /tmp/digests
+          sources=""
+          for d in *; do
+            sources="${sources} ${IMAGE}@sha256:${d}"
+          done
+          test -n "$sources"
+          docker buildx imagetools create \
+            -t "${IMAGE}:${VERSION}" \
+            -t "${IMAGE}:latest" \
+            $sources
+          docker buildx imagetools inspect "${IMAGE}:${VERSION}"
+          inspect_json=$(docker buildx imagetools inspect --raw "${IMAGE}:${VERSION}")
+          echo "$inspect_json" | grep -q '"architecture":"amd64"'
+          echo "$inspect_json" | grep -q '"architecture":"arm64"'
+          digest=$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "${IMAGE}:${VERSION}")
+          echo "digest=${digest}" >> "$GITHUB_OUTPUT"
 
       - name: Create GitHub Release
         env:
@@ -110,13 +231,14 @@ jobs:
           TAG: ${{ needs.plan.outputs.tag }}
           VERSION: ${{ needs.plan.outputs.version }}
           USER: ${{ vars.DOCKERHUB_USERNAME || 'matrunchyk' }}
-          DIGEST: ${{ steps.docker.outputs.digest }}
+          DIGEST: ${{ steps.manifest.outputs.digest }}
         run: |
           {
             cat release_body.md
             printf '\n### Docker image\n\n'
             printf -- '- Image: `%s/sculta-gen:%s` (and `:latest`)\n' "$USER" "$VERSION"
-            printf -- '- Digest: `%s`\n\n' "$DIGEST"
+            printf -- '- Platforms: `linux/amd64`, `linux/arm64`\n'
+            printf -- '- Multi-arch manifest digest: `%s`\n\n' "$DIGEST"
             printf '```bash\ndocker pull %s/sculta-gen:%s\n```\n' "$USER" "$VERSION"
           } > release_publish.md
           if gh release view "$TAG" >/dev/null 2>&1; then

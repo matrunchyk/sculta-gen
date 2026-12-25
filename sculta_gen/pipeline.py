@@ -94,13 +94,96 @@ def numbered(src: str) -> str:
     return "\n".join(f"{i:4d}| {l}" for i, l in enumerate(src.splitlines(), 1))
 
 
+REPAIR_ERR_MAX_CHARS = 6_000
+REPAIR_GENERATED_MAX_CHARS = 12_000
+REPAIR_SRC_MAX_CHARS = 60_000
+REPAIR_CONTEXT_LINES = 30
+
+
 def error_lines(err: str) -> list[int]:
     nums = []
-    for m in re.finditer(r"(?:line|:)[ ]*(\d+)", err or ""):
-        n = int(m.group(1))
-        if n not in nums:
+    for m in re.finditer(r"(?i:\bline)[ ]+(\d+)|:[ ]*(\d+)(?::\d+)?|\bL(\d+)(?=\D|$)", err or ""):
+        raw = m.group(1) or m.group(2) or m.group(3)
+        if not raw:
+            continue
+        n = int(raw)
+        if n > 0 and n not in nums:
             nums.append(n)
     return nums
+
+
+def _cap_text(text: str, max_chars: int, head_frac: float = 0.65) -> str:
+    if len(text) <= max_chars:
+        return text
+    head_n = max(1, int(max_chars * head_frac))
+    tail_n = max(1, max_chars - head_n - 80)
+    omitted = len(text) - head_n - tail_n
+    return f"{text[:head_n]}\n... (omitted {omitted} chars) ...\n{text[-tail_n:]}"
+
+
+def _excerpt_around_lines(text: str, err: str, max_chars: int = REPAIR_GENERATED_MAX_CHARS,
+                          context: int = REPAIR_CONTEXT_LINES, head_lines: int = 40,
+                          tail_lines: int = 20) -> tuple[str, bool]:
+    """Return (formatted_numbered_text, was_excerpted)."""
+    if len(text) <= max_chars:
+        return numbered(text), False
+    lines = text.splitlines()
+    total = len(lines)
+    nums = [n for n in error_lines(err) if 1 <= n <= total]
+    ranges: list[tuple[int, int]] = []
+    if head_lines > 0:
+        ranges.append((1, min(total, head_lines)))
+    for n in nums[:10]:
+        ranges.append((max(1, n - context), min(total, n + context)))
+    if tail_lines > 0:
+        ranges.append((max(1, total - tail_lines + 1), total))
+    # Merge overlapping/adjacent ranges.
+    ranges.sort()
+    merged: list[list[int]] = []
+    for a, b in ranges:
+        if merged and a <= merged[-1][1] + 1:
+            merged[-1][1] = max(merged[-1][1], b)
+        else:
+            merged.append([a, b])
+
+    def render(spans: list[list[int]]) -> str:
+        out: list[str] = [f"(Total: {total} lines, {len(text)} chars — excerpted around error line(s): {nums[:10] or 'none'})"]
+        prev = 0
+        for a, b in spans:
+            if a > prev + 1:
+                out.append(f"... (omitted lines {prev + 1}..{a - 1}) ...")
+            for i in range(a, b + 1):
+                out.append(f"{i:4d}| {lines[i - 1]}")
+            prev = b
+        if prev < total:
+            out.append(f"... (omitted lines {prev + 1}..{total}) ...")
+        return "\n".join(out)
+
+    body = render(merged)
+    if len(body) <= max_chars:
+        return body, True
+
+    # Tighten context if many distinct error lines blew past the budget.
+    for tight in (12, 5, 2):
+        tight_ranges: list[tuple[int, int]] = []
+        for n in nums[:8]:
+            tight_ranges.append((max(1, n - tight), min(total, n + tight)))
+        if not tight_ranges:
+            tight_ranges.append((1, min(total, head_lines)))
+            if total > head_lines:
+                tight_ranges.append((max(head_lines + 1, total - tail_lines + 1), total))
+        tight_ranges.sort()
+        tmerged: list[list[int]] = []
+        for a, b in tight_ranges:
+            if tmerged and a <= tmerged[-1][1] + 1:
+                tmerged[-1][1] = max(tmerged[-1][1], b)
+            else:
+                tmerged.append([a, b])
+        body = render(tmerged)
+        if len(body) <= max_chars:
+            return body, True
+
+    return _cap_text(body, max_chars, head_frac=0.7), True
 
 
 # ---------------------------------------------------------------- prompts
@@ -276,6 +359,7 @@ Step 2 - Code: THEN output the complete .sculta script, implementing the bluepri
 
 
 def prompt_repair(src: str, err: str, cheat: str, mode: str = "sculta", generated: str | None = None) -> str:
+    err_capped = _cap_text(err or "", REPAIR_ERR_MAX_CHARS)
     nums = error_lines(err)
     lines = src.splitlines()
     ctx = ""
@@ -287,20 +371,25 @@ def prompt_repair(src: str, err: str, cheat: str, mode: str = "sculta", generate
     if mode == "python":
         gen = ""
         if generated:
-            gen = f"\nGenerated .sculta (produced by your build.py) with line numbers:\n{numbered(generated)}\n"
-            if nums:
+            gen_body, excerpted = _excerpt_around_lines(generated, err, max_chars=REPAIR_GENERATED_MAX_CHARS)
+            label = "Generated .sculta excerpt" if excerpted else "Generated .sculta (produced by your build.py) with line numbers"
+            gen = f"\n{label}:\n{gen_body}\n"
+            if nums and not excerpted:
                 gl = generated.splitlines()
                 show = set()
                 for n in nums[:5]:
                     show.update(range(max(1, n - 3), min(len(gl), n + 3) + 1))
-                gen += "Offending generated lines:\n" + "\n".join(f"{i:4d}| {gl[i - 1]}" for i in sorted(show)) + "\n"
+                if show:
+                    gen += "Offending generated lines:\n" + "\n".join(f"{i:4d}| {gl[i - 1]}" for i in sorted(show)) + "\n"
+        src_body, src_excerpted = _excerpt_around_lines(src, err, max_chars=REPAIR_SRC_MAX_CHARS)
+        src_label = "build.py excerpt (line numbers preserved)" if src_excerpted else "Full build.py with line numbers"
         return f"""Your Python build.py script failed. It is executed in a sandbox and must generate a valid .sculta script for sculta 0.5.1 (sculta eval --scene) using the sculta_dsl helpers.
 
 Error output:
-{err}
+{err_capped}
 {gen}
-Full build.py with line numbers:
-{numbered(src)}
+{src_label}:
+{src_body}
 
 Fix the error(s) and reply with exactly one {FENCE}python code block containing the complete corrected build.py (keep the model otherwise unchanged), optionally followed by the {FENCE}rig JSON block if you had one (keep it consistent with the corrected script).
 === SCULTA_DSL PYTHON API START ===
@@ -310,14 +399,16 @@ If useful, consult the language reference:
 === SCULTA LANGUAGE REFERENCE START ===
 {cheat}
 === SCULTA LANGUAGE REFERENCE END ==="""
+    src_body, src_excerpted = _excerpt_around_lines(src, err, max_chars=REPAIR_SRC_MAX_CHARS)
+    src_label = "Script excerpt (line numbers preserved)" if src_excerpted else "Full script with line numbers"
     return f"""Your .sculta script failed to compile with sculta 0.5.1 (sculta eval --scene).
 
 Compiler error output:
-{err}
+{err_capped}
 {ctx}
 
-Full script with line numbers:
-{numbered(src)}
+{src_label}:
+{src_body}
 
 Fix the error(s) and reply with exactly one {FENCE}sculta code block containing the complete corrected script (keep the model otherwise unchanged), optionally followed by the {FENCE}rig JSON block if you had one (keep it consistent with the corrected script). If useful, consult the language reference:
 === SCULTA LANGUAGE REFERENCE START ===

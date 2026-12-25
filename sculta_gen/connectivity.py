@@ -61,7 +61,7 @@ def _accessor(gltf: dict, binary: bytes, index: int) -> np.ndarray:
     fmt, size = _COMPONENT[acc["componentType"]]
     count = acc["count"]
     if "bufferView" not in acc:
-        return np.zeros((count, n), dtype=np.float64)
+        return np.zeros((count, n), dtype=np.float32)
     bv = gltf["bufferViews"][acc["bufferView"]]
     start = bv.get("byteOffset", 0) + acc.get("byteOffset", 0)
     stride = bv.get("byteStride") or size * n
@@ -72,14 +72,14 @@ def _accessor(gltf: dict, binary: bytes, index: int) -> np.ndarray:
         raw = np.frombuffer(binary, dtype=np.uint8, count=stride * (count - 1) + size * n, offset=start)
         idx = (np.arange(count)[:, None] * stride) + (np.arange(n)[None, :] * size)
         arr = np.frombuffer(raw[idx].tobytes(), dtype=dtype).reshape(count, n)
-    return arr.astype(np.float64) if fmt == "f4" else arr.astype(np.int64)
+    return arr.astype(np.float32, copy=False) if fmt == "f4" else arr.astype(np.int64)
 
 
 # ------------------------------------------------------------------ transforms
 def _node_matrix(node: dict) -> np.ndarray:
     if "matrix" in node:
         return np.array(node["matrix"], dtype=np.float64).reshape(4, 4).T  # glTF stores column-major
-    m = np.eye(4)
+    m = np.eye(4, dtype=np.float64)
     if "rotation" in node:
         x, y, z, w = (float(v) for v in node["rotation"])
         nrm = math.sqrt(x * x + y * y + z * z + w * w) or 1.0
@@ -88,7 +88,7 @@ def _node_matrix(node: dict) -> np.ndarray:
             [1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
             [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
             [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)],
-        ])
+        ], dtype=np.float64)
     if "scale" in node:
         m[:3, :3] = m[:3, :3] @ np.diag([float(s) for s in node["scale"]])
     if "translation" in node:
@@ -97,29 +97,37 @@ def _node_matrix(node: dict) -> np.ndarray:
 
 
 def _transform(points: np.ndarray, m: np.ndarray) -> np.ndarray:
-    return points @ m[:3, :3].T + m[:3, 3]
+    rot = m[:3, :3].T.astype(np.float32)
+    trans = m[:3, 3].astype(np.float32)
+    return np.ascontiguousarray(points.astype(np.float32, copy=False) @ rot + trans, dtype=np.float32)
 
 
 # ------------------------------------------------------------------ scene parts
 class _Part:
-    __slots__ = ("name", "points", "tris", "bmin", "bmax", "nverts")
+    __slots__ = ("name", "points", "tris", "tri_min", "tri_max", "bmin", "bmax", "nverts")
 
-    def __init__(self, name, points, tris, nverts):
+    def __init__(self, name: str, points: np.ndarray, tris: np.ndarray, nverts: int):
         self.name = name
-        self.points = points
-        self.tris = tris
+        self.points = np.ascontiguousarray(points, dtype=np.float32)
+        self.tris = np.ascontiguousarray(tris, dtype=np.float32)
         self.nverts = nverts
-        self.bmin = points.min(axis=0)
-        self.bmax = points.max(axis=0)
+        if len(self.tris):
+            self.tri_min = np.ascontiguousarray(self.tris.min(axis=1), dtype=np.float32)
+            self.tri_max = np.ascontiguousarray(self.tris.max(axis=1), dtype=np.float32)
+        else:
+            self.tri_min = np.zeros((0, 3), dtype=np.float32)
+            self.tri_max = np.zeros((0, 3), dtype=np.float32)
+        self.bmin = self.points.min(axis=0)
+        self.bmax = self.points.max(axis=0)
 
     @property
     def volume(self) -> float:
-        d = np.maximum(self.bmax - self.bmin, 1e-6)
-        return float(d[0] * d[1] * d[2])
+        d = np.maximum(self.bmax - self.bmin, np.float32(1e-6))
+        return float(d[0]) * float(d[1]) * float(d[2])
 
     @property
     def center(self) -> np.ndarray:
-        return (self.bmin + self.bmax) / 2.0
+        return (self.bmin + self.bmax) * np.float32(0.5)
 
 
 def _subsample(n: int, limit: int) -> np.ndarray:
@@ -182,36 +190,73 @@ def _collect_parts(gltf: dict, binary: bytes) -> list[_Part]:
         for c in node.get("children") or []:
             walk(c, world, depth + 1)
 
+    eye = np.eye(4, dtype=np.float64)
     for r in roots:
-        walk(r, np.eye(4), 0)
+        walk(r, eye, 0)
     return parts
 
 
 def _make_part(name: str, v: np.ndarray, t: np.ndarray) -> _Part:
-    samples = [v[_subsample(len(v), MAX_POINTS)]]
-    tris = np.zeros((0, 3, 3))
+    v32 = np.ascontiguousarray(v, dtype=np.float32)
+    samples = [v32[_subsample(len(v32), MAX_POINTS)]]
+    tris = np.zeros((0, 3, 3), dtype=np.float32)
     if len(t):
         t = t[_subsample(len(t), MAX_TRIANGLES)]
-        t = t[(t < len(v)).all(axis=1)]
-        tris = v[t]
+        t = t[(t < len(v32)).all(axis=1)]
+        tris = v32[t]
         if len(tris):
             samples.append(tris.mean(axis=1))
-            mids = np.vstack([(tris[:, 0] + tris[:, 1]) / 2, (tris[:, 1] + tris[:, 2]) / 2, (tris[:, 2] + tris[:, 0]) / 2])
+            half = np.float32(0.5)
+            mids = np.vstack([
+                (tris[:, 0] + tris[:, 1]) * half,
+                (tris[:, 1] + tris[:, 2]) * half,
+                (tris[:, 2] + tris[:, 0]) * half,
+            ])
             samples.append(mids[_subsample(len(mids), MAX_POINTS)])
     pts = np.vstack(samples)
-    return _Part(name, pts, tris, len(v))
+    return _Part(name, pts, tris, len(v32))
 
 
 # ------------------------------------------------------------------ distances
-def _points_triangles_min(p: np.ndarray, tri: np.ndarray, chunk: int = 256) -> float:
-    """Minimum distance between any point in p and any triangle in tri (vectorized, chunked)."""
+def _crop_margin(cutoff: float) -> np.float32:
+    # Small safety pad so float32 rounding never drops a boundary point/triangle.
+    return np.float32(cutoff + max(1e-5, abs(cutoff) * 1e-4))
+
+
+def _crop_points_to_box(pts: np.ndarray, lo: np.ndarray, hi: np.ndarray) -> np.ndarray:
+    mask = np.all((pts >= lo) & (pts <= hi), axis=1)
+    return pts[mask]
+
+
+def _crop_tris_to_box(part: _Part, lo: np.ndarray, hi: np.ndarray) -> np.ndarray:
+    mask = np.all((part.tri_max >= lo) & (part.tri_min <= hi), axis=1)
+    return part.tris[mask]
+
+
+def _points_triangles_min(p: np.ndarray, tri: np.ndarray, cutoff: float = math.inf, chunk: int = 128) -> float:
+    """Minimum distance between any point in p and any triangle in tri (float32, chunked, early exit)."""
     if len(p) == 0 or len(tri) == 0:
         return math.inf
-    a, b, c = tri[:, 0], tri[:, 1], tri[:, 2]
+    p32 = np.ascontiguousarray(p, dtype=np.float32)
+    t32 = np.ascontiguousarray(tri, dtype=np.float32)
+    a, b, c = t32[:, 0], t32[:, 1], t32[:, 2]
     ab, ac = b - a, c - a
-    best = math.inf
-    for s in range(0, len(p), chunk):
-        pp = p[s:s + chunk][:, None, :]  # (P,1,3)
+    eps_denom = np.float32(1e-20)
+    one = np.float32(1.0)
+    zero = np.float32(0.0)
+    best_sq = math.inf
+    cutoff_sq = cutoff * cutoff if math.isfinite(cutoff) and cutoff >= 0.0 else 0.0
+    check_cutoff = math.isfinite(cutoff)
+
+    d_ab = b - a
+    d_ac = c - a
+    d_bc = c - b
+    inv_ab = one / np.maximum((d_ab * d_ab).sum(-1), eps_denom)
+    inv_ac = one / np.maximum((d_ac * d_ac).sum(-1), eps_denom)
+    inv_bc = one / np.maximum((d_bc * d_bc).sum(-1), eps_denom)
+
+    for s in range(0, len(p32), chunk):
+        pp = p32[s:s + chunk][:, None, :]  # (P,1,3)
         ap = pp - a[None, :, :]
         d1 = (ab[None] * ap).sum(-1)
         d2 = (ac[None] * ap).sum(-1)
@@ -225,59 +270,134 @@ def _points_triangles_min(p: np.ndarray, tri: np.ndarray, chunk: int = 256) -> f
         vb = d5 * d2 - d1 * d6
         vc = d1 * d4 - d3 * d2
         denom = va + vb + vc
-        safe = np.where(np.abs(denom) < 1e-20, 1.0, denom)
+        safe = np.where(np.abs(denom) < eps_denom, one, denom)
         v = vb / safe
         w = vc / safe
         closest = a[None] + ab[None] * v[..., None] + ac[None] * w[..., None]
 
-        def seg(p0, p1):
-            d = p1 - p0
-            t = ((pp - p0[None]) * d[None]).sum(-1) / np.maximum((d * d).sum(-1), 1e-20)[None]
-            t = np.clip(t, 0.0, 1.0)
-            return p0[None] + t[..., None] * d[None]
-
         # vertex / edge regions override the interior projection
-        m = (d1 <= 0) & (d2 <= 0)
+        m = (d1 <= zero) & (d2 <= zero)
         closest = np.where(m[..., None], a[None], closest)
-        m2 = (d3 >= 0) & (d4 <= d3)
+        m2 = (d3 >= zero) & (d4 <= d3)
         closest = np.where(m2[..., None], b[None], closest)
-        vc_ = d1 * d4 - d3 * d2
-        me = (vc_ <= 0) & (d1 >= 0) & (d3 <= 0)
-        closest = np.where(me[..., None], seg(a, b), closest)
-        m3 = (d6 >= 0) & (d5 <= d6)
+        me = (vc <= zero) & (d1 >= zero) & (d3 <= zero)
+        if me.any():
+            t = np.clip((ap * d_ab[None]).sum(-1) * inv_ab[None], zero, one)
+            closest = np.where(me[..., None], a[None] + t[..., None] * d_ab[None], closest)
+        m3 = (d6 >= zero) & (d5 <= d6)
         closest = np.where(m3[..., None], c[None], closest)
-        vb_ = d5 * d2 - d1 * d6
-        mf = (vb_ <= 0) & (d2 >= 0) & (d6 <= 0)
-        closest = np.where(mf[..., None], seg(a, c), closest)
-        va_ = d3 * d6 - d5 * d4
-        mg = (va_ <= 0) & ((d4 - d3) >= 0) & ((d5 - d6) >= 0)
-        closest = np.where(mg[..., None], seg(b, c), closest)
-        dist = np.sqrt(((pp - closest) ** 2).sum(-1))
-        best = min(best, float(dist.min()))
-        if best <= 0.0:
-            break
-    return best
+        mf = (vb <= zero) & (d2 >= zero) & (d6 <= zero)
+        if mf.any():
+            t = np.clip((ap * d_ac[None]).sum(-1) * inv_ac[None], zero, one)
+            closest = np.where(mf[..., None], a[None] + t[..., None] * d_ac[None], closest)
+        mg = (va <= zero) & ((d4 - d3) >= zero) & ((d5 - d6) >= zero)
+        if mg.any():
+            t = np.clip((bp * d_bc[None]).sum(-1) * inv_bc[None], zero, one)
+            closest = np.where(mg[..., None], b[None] + t[..., None] * d_bc[None], closest)
+        diff = pp - closest
+        dist_sq = float((diff * diff).sum(-1).min())
+        if dist_sq < best_sq:
+            best_sq = dist_sq
+            if best_sq <= 0.0 or (check_cutoff and best_sq <= cutoff_sq):
+                break
+    return math.sqrt(best_sq) if math.isfinite(best_sq) else math.inf
 
 
-def _points_points_min(p: np.ndarray, q: np.ndarray) -> float:
-    best = math.inf
-    for s in range(0, len(p), 512):
-        d = ((p[s:s + 512][:, None, :] - q[None, :, :]) ** 2).sum(-1)
-        best = min(best, float(math.sqrt(d.min())))
-    return best
-
-
-def surface_distance(a: _Part, b: _Part) -> float:
-    if len(a.tris) == 0 and len(b.tris) == 0:
-        return _points_points_min(a.points, b.points)
-    d1 = _points_triangles_min(a.points, b.tris) if len(b.tris) else _points_points_min(a.points, b.points)
-    d2 = _points_triangles_min(b.points, a.tris) if len(a.tris) else _points_points_min(b.points, a.points)
-    return min(d1, d2)
+def _points_points_min(p: np.ndarray, q: np.ndarray, cutoff: float = math.inf, chunk: int = 256) -> float:
+    if len(p) == 0 or len(q) == 0:
+        return math.inf
+    p32 = np.ascontiguousarray(p, dtype=np.float32)
+    q32 = np.ascontiguousarray(q, dtype=np.float32)
+    best_sq = math.inf
+    cutoff_sq = cutoff * cutoff if math.isfinite(cutoff) and cutoff >= 0.0 else 0.0
+    check_cutoff = math.isfinite(cutoff)
+    for s in range(0, len(p32), chunk):
+        diff = p32[s:s + chunk][:, None, :] - q32[None, :, :]
+        d_sq = float((diff * diff).sum(-1).min())
+        if d_sq < best_sq:
+            best_sq = d_sq
+            if best_sq <= 0.0 or (check_cutoff and best_sq <= cutoff_sq):
+                break
+    return math.sqrt(best_sq) if math.isfinite(best_sq) else math.inf
 
 
 def _aabb_gap(a: _Part, b: _Part) -> float:
-    sep = np.maximum(np.maximum(a.bmin - b.bmax, b.bmin - a.bmax), 0.0)
-    return float(np.sqrt((sep ** 2).sum()))
+    sep = np.maximum(np.maximum(a.bmin - b.bmax, b.bmin - a.bmax), np.float32(0.0))
+    return float(math.sqrt(float(sep[0]) * float(sep[0]) + float(sep[1]) * float(sep[1]) + float(sep[2]) * float(sep[2])))
+
+
+def surface_distance(a: _Part, b: _Part, cutoff: float = math.inf) -> float:
+    """Minimum surface distance between two parts.
+
+    When *cutoff* is finite, points and triangles outside the expanded overlap AABBs
+    are cropped away and evaluation exits early once distance <= cutoff (returning a
+    value <= cutoff). If nothing remains inside the expanded boxes, returns math.inf.
+    When *cutoff* is infinite, a cheap sampled point-to-point upper bound still crops
+    far-away points/triangles without early-exiting so the exact minimum is preserved.
+    """
+    finite_cut = math.isfinite(cutoff)
+    if finite_cut:
+        if _aabb_gap(a, b) > cutoff:
+            return math.inf
+        pad = _crop_margin(cutoff)
+        ov_lo = np.maximum(a.bmin, b.bmin) - pad
+        ov_hi = np.minimum(a.bmax, b.bmax) + pad
+        pa_ov = _crop_points_to_box(a.points, ov_lo, ov_hi)
+        pb_ov = _crop_points_to_box(b.points, ov_lo, ov_hi)
+        if len(pa_ov) and len(pb_ov):
+            d_pp = _points_points_min(pa_ov, pb_ov, cutoff=cutoff)
+            if d_pp <= cutoff:
+                return d_pp
+        crop_pad = pad
+    else:
+        # Exact upper bound from coarse surface samples (never triggers early exit).
+        sa = a.points[::max(1, len(a.points) // 64)]
+        sb = b.points[::max(1, len(b.points) // 64)]
+        ub = _points_points_min(sa, sb)
+        if math.isfinite(ub):
+            crop_pad = _crop_margin(ub)
+            pa_ov = _crop_points_to_box(a.points, b.bmin - crop_pad, b.bmax + crop_pad)
+            pb_ov = _crop_points_to_box(b.points, a.bmin - crop_pad, a.bmax + crop_pad)
+        else:
+            crop_pad = None
+            pa_ov = a.points
+            pb_ov = b.points
+
+    if len(a.tris) == 0 and len(b.tris) == 0:
+        return _points_points_min(pa_ov, pb_ov, cutoff=cutoff)
+
+    if len(b.tris):
+        if crop_pad is not None:
+            if len(pa_ov) == 0:
+                d1 = math.inf
+            else:
+                pa_lo = pa_ov.min(axis=0) - crop_pad
+                pa_hi = pa_ov.max(axis=0) + crop_pad
+                bt = _crop_tris_to_box(b, pa_lo, pa_hi)
+                d1 = _points_triangles_min(pa_ov, bt, cutoff=cutoff) if len(bt) else math.inf
+        else:
+            d1 = _points_triangles_min(a.points, b.tris, cutoff=cutoff)
+    else:
+        d1 = _points_points_min(pa_ov, pb_ov, cutoff=cutoff)
+
+    if finite_cut and d1 <= cutoff:
+        return d1
+
+    if len(a.tris):
+        if crop_pad is not None:
+            if len(pb_ov) == 0:
+                d2 = math.inf
+            else:
+                pb_lo = pb_ov.min(axis=0) - crop_pad
+                pb_hi = pb_ov.max(axis=0) + crop_pad
+                at = _crop_tris_to_box(a, pb_lo, pb_hi)
+                d2 = _points_triangles_min(pb_ov, at, cutoff=cutoff) if len(at) else math.inf
+        else:
+            d2 = _points_triangles_min(b.points, a.tris, cutoff=cutoff)
+    else:
+        d2 = _points_points_min(pb_ov, pa_ov, cutoff=cutoff)
+
+    return min(d1, d2)
 
 
 # ------------------------------------------------------------------ union-find
@@ -321,44 +441,51 @@ def analyze_glb_connectivity(glb_path: str, eps: float | None = None, max_report
     if eps is None:
         eps = max(0.008 * diag, 0.012)
     uf = _UF(n)
-    # cache pairwise distances lazily for nearest-part queries
-    dist_cache: dict[tuple[int, int], float] = {}
 
-    def dist(i, j):
-        key = (min(i, j), max(i, j))
-        if key not in dist_cache:
-            dist_cache[key] = surface_distance(parts[i], parts[j])
-        return dist_cache[key]
-
-    for i in range(n):
-        for j in range(i + 1, n):
-            if uf.find(i) == uf.find(j) and n > 40:
-                # still compute nothing; connectivity already established transitively.
-                pass
-            if _aabb_gap(parts[i], parts[j]) > eps:
+    # Sweep-and-prune on X axis so far-apart pairs are never even considered.
+    order = sorted(range(n), key=lambda idx: float(parts[idx].bmin[0]))
+    for oi in range(n):
+        i = order[oi]
+        pi = parts[i]
+        max_x = float(pi.bmax[0]) + eps
+        ri = uf.find(i)
+        for oj in range(oi + 1, n):
+            j = order[oj]
+            pj = parts[j]
+            if float(pj.bmin[0]) > max_x:
+                break
+            if ri == uf.find(j):
                 continue
-            if dist(i, j) <= eps:
+            if _aabb_gap(pi, pj) > eps:
+                continue
+            if surface_distance(pi, pj, cutoff=eps) <= eps:
                 uf.union(i, j)
+                ri = uf.find(i)
 
     comps: dict[int, list[int]] = {}
     for i in range(n):
         comps.setdefault(uf.find(i), []).append(i)
     ordered = sorted(comps.values(), key=lambda c: (sum(parts[k].volume for k in c), sum(parts[k].nverts for k in c)),
                      reverse=True)
-    main = set(ordered[0])
+    main = ordered[0]
     floating = []
     for comp in ordered[1:]:
         for k in comp:
+            pk = parts[k]
+            candidates = sorted(((_aabb_gap(pk, parts[j]), j) for j in main), key=lambda pair: pair[0])
             best_d, best_j = math.inf, None
-            for j in main:
-                if _aabb_gap(parts[k], parts[j]) >= best_d:
+            for gap, j in candidates:
+                if gap >= best_d:
+                    break
+                # Prune quickly against current best_d, then refine exact gap when a closer part is found.
+                if math.isfinite(best_d) and surface_distance(pk, parts[j], cutoff=best_d) > best_d:
                     continue
-                d = dist(k, j)
+                d = surface_distance(pk, parts[j])
                 if d < best_d:
                     best_d, best_j = d, j
-            c = parts[k].center
+            c = pk.center
             floating.append({
-                "name": parts[k].name,
+                "name": pk.name,
                 "nearest_part": parts[best_j].name if best_j is not None else None,
                 "gap": _r(best_d) if math.isfinite(best_d) else None,
                 "center": [_r(x) for x in c],

@@ -1941,3 +1941,93 @@ def test_cli_lint_profile_option():
     assert build_parser().parse_args([]).lint_profile is None
     with pytest.raises(SystemExit):
         build_parser().parse_args(["--lint-profile", "bogus"])
+
+
+def test_prompt_repair_small_generated_kept_full():
+    from sculta_gen.pipeline import prompt_repair
+    src = "from sculta_dsl import *\nbox('a', (1, 1, 1))\n"
+    gen = "a = box(1, 1, 1)\nb = cyl(0.5, 1)\n"
+    err = "parse error at line 2: unexpected token"
+    out = prompt_repair(src, err, "cheat", mode="python", generated=gen)
+    assert "a = box(1, 1, 1)" in out
+    assert "b = cyl(0.5, 1)" in out
+    assert "Generated .sculta (produced by your build.py)" in out
+    assert "Offending generated lines:" in out
+
+
+def test_prompt_repair_huge_generated_excerpted_around_error_line():
+    from sculta_gen.pipeline import prompt_repair
+    # Build a ~500 KB generated .sculta file with unique markers at lines 4500 and 8200.
+    lines = [f"part_{i:05d} = box(0.1, 0.1, 0.1, pos=({i % 10}, 0, 0))" for i in range(1, 10001)]
+    lines[4499] = "BROKEN_TARGET_ALPHA = bad_call(123)"
+    lines[8199] = "BROKEN_TARGET_BETA = other_bad_call(456)"
+    huge_gen = "\n".join(lines)
+    assert len(huge_gen) > 400_000
+    src = "from sculta_dsl import *\n# compact build.py\n"
+    err = "error: scene.sculta:4500:5 unknown fn; also see line 8200"
+    out = prompt_repair(src, err, "cheat-short", mode="python", generated=huge_gen)
+    # Focused excerpt keeps the prompt well bounded (< 25 KB).
+    assert len(out) < 25_000
+    assert "Generated .sculta excerpt" in out
+    assert "BROKEN_TARGET_ALPHA = bad_call(123)" in out
+    assert "BROKEN_TARGET_BETA = other_bad_call(456)" in out
+    assert "4500| BROKEN_TARGET_ALPHA" in out
+    assert "8200| BROKEN_TARGET_BETA" in out
+    # Context lines around the errors are preserved, far-away middle lines are omitted.
+    assert "4480| part_04480" in out
+    assert "part_02000" not in out
+    assert "omitted lines" in out
+    # build.py itself remains intact.
+    assert "# compact build.py" in out
+
+
+def test_prompt_repair_caps_huge_error_and_handles_no_line_numbers():
+    from sculta_gen.pipeline import prompt_repair, error_lines
+    assert error_lines("foo line 12, bar:34:5, L56") == [12, 34, 56]
+    # Part names like wheel_L1 must NOT trigger false line matches.
+    assert error_lines("floating part wheel_L1 near body_L2") == []
+    lines = [f"p_{i} = box(1,1,1)" for i in range(1, 3001)]
+    huge_gen = "\n".join(lines)
+    huge_err = "HEAD_ERR " + ("x" * 20_000) + " TAIL_ERR"
+    out = prompt_repair("box('a',(1,1,1))", huge_err, "cheat", mode="python", generated=huge_gen)
+    assert len(out) < 25_000
+    assert "HEAD_ERR" in out and "TAIL_ERR" in out
+    assert "omitted" in out
+    assert "p_1 = box(1,1,1)" in out and "p_3000 = box(1,1,1)" in out
+
+
+def test_connectivity_cutoff_and_exact_floating_gap_order():
+    import numpy as np
+    from sculta_gen.connectivity import _Part, surface_distance
+
+    def make_box(name, cx, cy, cz, hx=0.5, hy=0.5, hz=0.5):
+        vs = np.array([
+            [cx - hx, cy - hy, cz - hz], [cx + hx, cy - hy, cz - hz],
+            [cx + hx, cy + hy, cz - hz], [cx - hx, cy + hy, cz - hz],
+            [cx - hx, cy - hy, cz + hz], [cx + hx, cy - hy, cz + hz],
+            [cx + hx, cy + hy, cz + hz], [cx - hx, cy + hy, cz + hz],
+        ], dtype=np.float32)
+        idx = np.array([
+            [0, 1, 2], [0, 2, 3], [4, 5, 6], [4, 6, 7],
+            [0, 1, 5], [0, 5, 4], [2, 3, 7], [2, 7, 6],
+            [1, 2, 6], [1, 6, 5], [3, 0, 4], [3, 4, 7],
+        ], dtype=np.int64)
+        tris = vs[idx]
+        mids = tris.mean(axis=1)
+        return _Part(name, np.vstack([vs, mids]), tris, len(vs))
+
+    a = make_box("a", 0.0, 0.0, 0.0)
+    b_touch = make_box("b_touch", 1.0, 0.0, 0.0)  # gap == 0.0
+    c_gap = make_box("c_gap", 2.5, 0.0, 0.0)      # gap == 1.5 from a
+    d_near = make_box("d_near", 0.0, 0.0, 0.505)  # overlaps a
+
+    assert surface_distance(a, b_touch, cutoff=0.05) <= 0.05
+    assert surface_distance(a, c_gap, cutoff=0.05) == float("inf")
+    assert surface_distance(a, c_gap) == pytest.approx(1.5, abs=1e-4)
+    assert surface_distance(a, d_near, cutoff=0.01) <= 0.01
+
+    # Point resting in the middle of a large face (no nearby vertices of a!)
+    big_slab = make_box("slab", 0.0, 0.0, 0.0, hx=10.0, hy=10.0, hz=0.5)
+    pin = make_box("pin", 0.0, 0.0, 0.505, hx=0.05, hy=0.05, hz=0.005)
+    assert surface_distance(big_slab, pin, cutoff=0.02) <= 0.02
+    assert surface_distance(big_slab, pin) == pytest.approx(0.0, abs=1e-4)
