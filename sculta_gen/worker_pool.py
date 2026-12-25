@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import os
 import threading
 import time
 import uuid
@@ -43,6 +45,43 @@ def parse_worker_model_spec(spec: str | None) -> tuple[str | None, str | None]:
     if low in BACKEND_ALIASES:
         return BACKEND_ALIASES[low], None
     return None, raw
+
+
+_MIME_BY_EXT = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+               ".webp": "image/webp", ".gif": "image/gif"}
+
+
+def inline_local_images(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Return a copy of canonical sculta-gen messages with local image paths inlined.
+
+    ``pipeline.py`` puts images into messages as ``{"type": "image", "path": <server path>}``.
+    A remote worker runs on another machine and cannot read the server's filesystem, so each
+    such part is converted to an OpenAI-style ``image_url`` data URL, which
+    ``cli_backends.extract_prompt_and_images`` decodes into a temp file on the worker.
+    Parts that are already portable (text, data URLs, plain strings) are passed through.
+    """
+    out: list[dict[str, Any]] = []
+    for msg in messages or []:
+        if not isinstance(msg, dict) or not isinstance(msg.get("content"), list):
+            out.append(msg)
+            continue
+        parts: list[Any] = []
+        for part in msg["content"]:
+            if (isinstance(part, dict) and str(part.get("type") or "").lower() == "image"
+                    and isinstance(part.get("path"), str)):
+                src = part["path"]
+                if not os.path.isfile(src):
+                    raise ProviderError(f"worker: input image not found on the server: {os.path.basename(src)!r}")
+                mime = _MIME_BY_EXT.get(os.path.splitext(src)[1].lower(), "image/png")
+                with open(src, "rb") as f:
+                    data = base64.b64encode(f.read()).decode("ascii")
+                parts.append({"type": "image_url", "image_url": {"url": f"data:{mime};base64,{data}" }})
+            else:
+                parts.append(part)
+        new_msg = dict(msg)
+        new_msg["content"] = parts
+        out.append(new_msg)
+    return out
 
 
 @dataclass
@@ -477,12 +516,22 @@ class WorkerRegistry:
                     continue
                 worker.in_flight[req_id] = pending
 
+            try:
+                wire_messages = inline_local_images(messages)
+            except ProviderError as e:
+                with self._cond:
+                    worker.in_flight.pop(req_id, None)
+                    worker.active = max(0, worker.active - 1)
+                    self._cond.notify_all()
+                self._notify_change()
+                raise e
+
             payload = {
                 "type": "llm_request",
                 "request_id": req_id,
                 "model": outgoing_model,
                 "system": system or "",
-                "messages": messages,
+                "messages": wire_messages,
                 "effort": effort,
                 "timeout": float(timeout),
             }

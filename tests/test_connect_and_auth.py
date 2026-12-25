@@ -51,7 +51,7 @@ def test_providers_keep_core_list_and_include_worker():
     prov = get_provider("worker")
     assert prov.available is False
     with pytest.raises(ProviderError, match="sculta-gen connect"):
-        prov.generate("auto", [{"role": "user", "content": "hi"}])
+        prov.generate("sys", [{"role": "user", "content": "hi"}], "auto")
 
 
 def test_parse_worker_model_spec():
@@ -358,7 +358,7 @@ def test_worker_all_rate_limited_auto_pauses_queue(tmp_path: Path, monkeypatch):
 
     def _fake_generate_model(image_path, opts, progress=None, log=None):
         prov = get_provider("worker", registry=opts.extra["worker_registry"])
-        prov.generate(opts.model, [{"role": "user", "content": "make a cube"}])
+        prov.generate("sys", [{"role": "user", "content": "make a cube"}], opts.model)
         return {}
 
     with patch("sculta_gen.server.generate_model", side_effect=_fake_generate_model):

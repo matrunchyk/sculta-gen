@@ -7,7 +7,12 @@ from .base import BaseProvider, ProviderError, ProviderResult
 
 
 class WorkerProvider(BaseProvider):
-    """Dispatches LLM calls through a server's WorkerRegistry."""
+    """Dispatches LLM calls through a server's WorkerRegistry.
+
+    Exposes the same ``generate`` / ``generate_full`` signature as ``BaseProvider`` so
+    ``pipeline.py`` can call every provider identically:
+    ``generate(system, messages, model, max_tokens, effort, on_progress=...)`` -> ``(text, usage)``.
+    """
 
     name = "worker"
     env_key = ""
@@ -33,15 +38,14 @@ class WorkerProvider(BaseProvider):
         except Exception:  # noqa: BLE001
             return False
 
-    def generate(
+    def generate_full(
         self,
+        system: str,
+        messages: list[dict],
         model: str,
-        messages: list[dict[str, Any]],
-        *,
-        system: str | None = None,
-        effort: str | None = None,
         max_tokens: int | None = None,
-        on_progress: Callable[[dict[str, Any]], None] | None = None,
+        effort: str | None = None,
+        on_progress: Callable[[dict], None] | None = None,
     ) -> ProviderResult:
         del max_tokens  # controlled by remote CLI subscription
         if self.registry is None:
@@ -49,7 +53,7 @@ class WorkerProvider(BaseProvider):
                 "worker provider requires the sculta-gen server (--serve) with connected "
                 "'sculta-gen connect' workers"
             )
-        return self.registry.dispatch(
+        res = self.registry.dispatch(
             model,
             messages,
             system=system,
@@ -58,3 +62,8 @@ class WorkerProvider(BaseProvider):
             on_progress=on_progress,
             heartbeat_s=self.heartbeat_s,
         )
+        if isinstance(res, ProviderResult):
+            return res
+        # tolerate registries/mocks that return the (text, usage) tuple
+        text, usage = res
+        return ProviderResult(text=text, usage=usage or {})
