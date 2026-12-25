@@ -7,6 +7,7 @@ import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 
+import sculta_gen
 from sculta_gen.pipeline import extract_code, normalize_image, prompt_iter1
 from sculta_gen.providers import get_provider
 from sculta_gen.providers.anthropic_provider import parse_anthropic_stream
@@ -523,7 +524,7 @@ def test_dashboard_routes_enabled(tmp_path, monkeypatch):
             assert r.headers["content-type"].startswith("text/html")
             assert "<title>sculta-gen dashboard</title>" in r.text
         h = c.get("/health").json()
-        assert h["dashboard"] is True and h["workers"] == 2 and h["version"] == "0.6.0"
+        assert h["dashboard"] is True and h["workers"] == 2 and h["version"] == sculta_gen.__version__
 
 
 def _mkiters(jobs, jid):

@@ -235,16 +235,18 @@ def _run_job(job_id: str, image_path: str, opts: GenOptions, d: str) -> None:
 
     try:
         m = generate_model(image_path, opts, progress=progress, log=log)
-        _update_job(d, status="completed", stage="completed", finished_at=time.time())
         g = (m or {}).get("glb") or {}
+        # Write the final DONE line before publishing the terminal status, so a client
+        # that sees "completed"/"failed" and then reads /log always finds the whole log.
         log(f"DONE job={job_id} status=completed elapsed={round(time.time() - t0, 1)}s "
             f"final_iteration={(m or {}).get('final_iteration')} faces={g.get('faces')} "
             f"watertight={g.get('watertight')} glb_bytes={g.get('glb_bytes')}")
+        _update_job(d, status="completed", stage="completed", finished_at=time.time())
     except Exception as e:  # noqa: BLE001
         log("FAILED: " + traceback.format_exc().rstrip())
+        log(f"DONE job={job_id} status=failed elapsed={round(time.time() - t0, 1)}s")
         _update_job(d, status="failed", stage="failed", finished_at=time.time(),
                     error=scrub_secrets(f"{type(e).__name__}: {e}")[:2000])
-        log(f"DONE job={job_id} status=failed elapsed={round(time.time() - t0, 1)}s")
 
 
 def create_app(jobs_root: str | None = None, workers: int | None = None, dashboard: bool = False) -> FastAPI:
