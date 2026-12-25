@@ -1,5 +1,15 @@
 # Release Notes
 
+## v0.7.0 (2026-12-25)
+
+### Features
+
+- add sculta lint feedback, CAD exports, expanded DSL and studio floor (c74d183)
+
+### Other
+
+- polish README, hero artwork, RELEASE_NOTES and conventional-commit release workflow [skip release] (dfeb8b5)
+
 ## v0.6.0 (2026-12-25)
 
 ### Features
