@@ -2,20 +2,45 @@ name: Release & Docker Hub
 
 on:
   push:
-    tags:
-      - "v*.*.*"
+    branches: [main]
   workflow_dispatch:
     inputs:
-      tag:
-        description: "Release tag (e.g. v0.6.0). Leave empty to use current version from pyproject.toml"
-        required: false
-        default: ""
+      bump:
+        description: "Version bump (auto = decide from Conventional Commits since the latest v*.*.* tag)"
+        type: choice
+        options: [auto, patch, minor, major]
+        default: auto
 
 permissions:
   contents: write
 
+concurrency:
+  group: release-main
+  cancel-in-progress: false
+
 jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      should_release: ${{ steps.plan.outputs.should_release }}
+      bump: ${{ steps.plan.outputs.bump }}
+      version: ${{ steps.plan.outputs.version }}
+      tag: ${{ steps.plan.outputs.tag }}
+      previous_tag: ${{ steps.plan.outputs.previous_tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Decide release
+        id: plan
+        env:
+          BUMP: ${{ github.event.inputs.bump || 'auto' }}
+        run: python3 .github/scripts/release_plan.py plan --bump "$BUMP"
+
   test:
+    needs: plan
+    if: needs.plan.outputs.should_release == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -25,33 +50,38 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -e . pytest httpx
+          pip install -e ".[dev]" pytest httpx
       - name: Run pytest
         run: pytest -q
 
-  docker-and-release:
-    needs: test
+  release:
+    needs: [plan, test]
+    if: needs.plan.outputs.should_release == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          ref: main
 
-      - name: Resolve version & tag
-        id: meta
-        shell: bash
+      - name: Bump version and write release notes
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+          PREVIOUS_TAG: ${{ needs.plan.outputs.previous_tag }}
+        run: python3 .github/scripts/release_plan.py apply --version "$VERSION" --previous-tag "$PREVIOUS_TAG"
+
+      - name: Commit release and push tag
+        env:
+          TAG: ${{ needs.plan.outputs.tag }}
+          VERSION: ${{ needs.plan.outputs.version }}
         run: |
-          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
-            TAG="${GITHUB_REF_NAME}"
-          elif [[ -n "${{ github.event.inputs.tag }}" ]]; then
-            TAG="${{ github.event.inputs.tag }}"
-          else
-            VER="$(python3 -c 'import tomllib; print(tomllib.load(open("pyproject.toml","rb"))["project"]["version"])')"
-            TAG="v${VER}"
-          fi
-          VERSION="${TAG#v}"
-          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
-          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add pyproject.toml sculta_gen/__init__.py RELEASE_NOTES.md
+          git commit -m "chore(release): ${TAG} [skip release]"
+          git tag -a "$TAG" -m "$TAG"
+          git push origin HEAD:main
+          git push origin "$TAG"
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
@@ -69,7 +99,7 @@ jobs:
           context: .
           push: true
           tags: |
-            ${{ vars.DOCKERHUB_USERNAME || 'matrunchyk' }}/sculta-gen:${{ steps.meta.outputs.version }}
+            ${{ vars.DOCKERHUB_USERNAME || 'matrunchyk' }}/sculta-gen:${{ needs.plan.outputs.version }}
             ${{ vars.DOCKERHUB_USERNAME || 'matrunchyk' }}/sculta-gen:latest
           cache-from: type=gha
           cache-to: type=gha,mode=max
@@ -77,20 +107,20 @@ jobs:
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.plan.outputs.tag }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          USER: ${{ vars.DOCKERHUB_USERNAME || 'matrunchyk' }}
+          DIGEST: ${{ steps.docker.outputs.digest }}
         run: |
-          TAG="${{ steps.meta.outputs.tag }}"
-          VER="${{ steps.meta.outputs.version }}"
-          USER="${{ vars.DOCKERHUB_USERNAME || 'matrunchyk' }}"
-          DIGEST="${{ steps.docker.outputs.digest }}"
-          if ! git rev-parse "$TAG" >/dev/null 2>&1; then
-            git config user.name "github-actions[bot]"
-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git tag "$TAG"
-            git push origin "$TAG"
-          fi
-          NOTES="Docker image: \`${USER}/sculta-gen:${VER}\` (and \`:latest\`)\nDigest: \`${DIGEST}\`\n\n\`\`\`bash\ndocker pull ${USER}/sculta-gen:${VER}\n\`\`\`"
+          {
+            cat release_body.md
+            printf '\n### Docker image\n\n'
+            printf -- '- Image: `%s/sculta-gen:%s` (and `:latest`)\n' "$USER" "$VERSION"
+            printf -- '- Digest: `%s`\n\n' "$DIGEST"
+            printf '```bash\ndocker pull %s/sculta-gen:%s\n```\n' "$USER" "$VERSION"
+          } > release_publish.md
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release edit "$TAG" --notes "$(printf "$NOTES")"
+            gh release edit "$TAG" --notes-file release_publish.md
           else
-            gh release create "$TAG" --title "$TAG" --generate-notes --notes "$(printf "$NOTES")"
+            gh release create "$TAG" --title "$TAG" --notes-file release_publish.md
           fi

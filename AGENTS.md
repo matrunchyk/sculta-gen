@@ -36,6 +36,12 @@ docker run --rm -p 8000:8000 \
 ```
 
 ## Release Checklist
-1. Bump version in `pyproject.toml`, `sculta_gen/__init__.py`, and `README.md`.
+1. Let the release workflow bump the version (see Commits & Releases); do not edit versions manually.
 2. Run `pytest` and verify inside the built Docker container (`/health`, Blender post-process, `postprocess=false`, rig preservation, headless Chrome dashboard check with 0 console errors).
 3. Verify `git status` and `git diff` contain zero secrets, `.env` files, build logs, or generated artifacts.
+
+## Commits & Releases
+- Use **Conventional Commits**: `feat: ...` (minor), `fix: ...` / `perf: ...` / `refactor: ...` (patch), `feat!: ...` or a `BREAKING CHANGE:` footer (major). `docs`, `chore`, `ci`, `test`, `style`, `build` and non-conventional commits do not trigger a release.
+- Every push to `main` runs `.github/workflows/release.yml`. If a releasable commit exists since the latest `v*.*.*` tag, it runs `pytest`, bumps `pyproject.toml` and `sculta_gen/__init__.py`, prepends notes to `RELEASE_NOTES.md`, commits `chore(release): vX.Y.Z [skip release]`, tags, pushes the Docker Hub image and creates the GitHub Release. **Do not bump versions or tag by hand.**
+- To land changes on `main` without a release (docs, CI tweaks, work in progress), put `[skip release]`, `[no-release]` or `[norelease]` in the HEAD commit message. The check is case-insensitive and also skips commits starting with `chore(release):`.
+- Before pushing, verify `git status` and `git diff` contain zero secrets, `.env` files, build logs, or generated artifacts.

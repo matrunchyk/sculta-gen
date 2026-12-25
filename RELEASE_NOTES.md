@@ -1,0 +1,58 @@
+# Release Notes
+
+## v0.6.0 (2026-12-25)
+
+### Features
+
+- Headless **Blender 4.2 LTS** post-processing, enabled by default: per-node geometry cleanup, adaptive angle-limited bevels, smooth shading by angle (37°) with weighted normals, and PBR polish (glass transmission with IOR 1.48, `paint_*` clearcoat, metals, rubber, emissive). Meshes are never joined, so the node hierarchy, pivots and `rig.json` are preserved.
+- Cycles CPU + OpenImageDenoise 2×2 studio render sheet for the refinement iterations.
+- Per-job opt-out: `--no-postprocess` (CLI), `postprocess=false` (`POST /jobs`), and a checkbox in the dashboard **+ New Job** and **Settings**. The raw sculta GLB is kept as `model_raw.glb`.
+- Blender concurrency controls: `SCULTA_BLENDER_CONCURRENCY` (default `1`) serializes Blender passes across parallel jobs, and optional `SCULTA_BLENDER_THREADS` fixes the Cycles thread count.
+- Dashboard 3D viewer uses Three.js `RoomEnvironment` for realistic reflections on metal, clearcoat and glass, and shows a **Blender post-process** / **Raw sculta** badge.
+
+### Other
+
+- Graceful fallback to the raw sculta GLB and sculta renders when Blender is unavailable or a pass fails.
+- `GET /health` reports `blender_available`, `blender_version`, `blender_concurrency` and `blender_threads`.
+
+## v0.5.0 (2026-12-25)
+
+### Features
+
+- Parametric Python builder (default): the model writes `build.py` using the `sculta_dsl` helper library, which generates `model.sculta`. It runs in a sandboxed subprocess (`python -I`, environment without API keys, timeout, 4 MB output cap) with automatic repair feedback.
+- Raw `.sculta` fallback, plus `--builder-mode sculta`, `--raw-sculta` and API `builder_mode=sculta`.
+- Floating-part connectivity detector (`connectivity.py`): world-space connected components of the compiled GLB; the floating-part report with Sculta Z-up coordinates is fed into the next iteration.
+- `GET /jobs/{id}/build.py`, a connectivity badge on the job page, and a `build.py` download.
+
+## v0.4.0 (2026-12-25)
+
+### Features
+
+- Game-ready rigging: `rig.py` writes `extras.game` / `extras.tags` into the GLB and `rig.json` (glTF / Three.js Y-up) for movable parts, lights and `paint_*` materials.
+- Three.js studio viewer in the dashboard **3D Preview** tab with Rig Controls (motion, spin, lights, paint).
+- Live dashboard updates over `WS /ws` instead of polling.
+- Cost estimation: `cost_usd` and `cost_breakdown` in `metrics.json`, shown in the dashboard; prices overridable with `SCULTA_PRICING_JSON`.
+
+## v0.3.0 (2026-12-25)
+
+### Features
+
+- Dashboard became a 3-page app: Jobs (`/dashboard`), job detail (`/dashboard/jobs/{job_id}`) and Settings (`/dashboard/settings`).
+- **+ New Job** modal with drag-and-drop and paste, and an Iterations tab with per-iteration renders.
+- `GET /jobs/{job_id}/iterations` and `GET /jobs/{job_id}/iterations/{filename}`.
+
+## v0.2.0 (2026-12-25)
+
+### Features
+
+- Optional web dashboard at `/dashboard` (`--dashboard` or `SCULTA_DASHBOARD=1`).
+- Per-job `job.log` with streaming heartbeats, exposed at `GET /jobs/{job_id}/log` and mirrored to stdout.
+- `input_normalized.png` available through the files endpoint.
+
+## v0.1.0 (2026-12-24)
+
+### Features
+
+- Initial release: image-to-3D generation (`model.glb` + `.sculta`) from a single view or a multi-view collage with OpenAI, Anthropic or Gemini and the sculta 0.5.0 engine.
+- Multi-iteration refinement with 4-view render sheets and automatic compile-error repair.
+- CLI and FastAPI HTTP service (`--serve`) with `/health`, `POST /jobs`, `GET /jobs` and job files; CPU-only Docker image.
