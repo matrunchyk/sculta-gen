@@ -1,5 +1,11 @@
 # Release Notes
 
+## v0.12.1 (2026-12-25)
+
+### Fixes
+
+- harden root path, OpenAPI docs, and unauthenticated /health when auth is enabled (6fdf658)
+
 ## v0.12.0 (2026-12-25)
 
 ### Features
