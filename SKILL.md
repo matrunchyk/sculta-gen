@@ -45,7 +45,7 @@ Key optional fields:
 - `GET /jobs/<id>/build.py` — parametric Python source that generated `model.sculta`.
 - `GET /jobs/<id>/preview_sheet.png` — 2×2 studio render sheet.
 - `GET /jobs/<id>/metrics.json` — token usage, per-iteration USD cost, connectivity, lint, and Blender timing stats.
-- `GET /jobs/<id>/files/lint.json` — `sculta lint --scene` report of the final model.
+- `GET /jobs/<id>/files/lint.json` — `sculta lint --scene --profile visual` report of the final model (sculta 0.5.1; `lint_profile` form field on `POST /jobs` selects `general`, `mechanical`, `print` or `visual`).
 - `GET /jobs/<id>/export/<fmt>` — `stl`, `step`, `3mf`, `usdz` or `obj` export generated from `model.sculta` on demand.
 - `GET /jobs/<id>/blueprint.svg` — 3-view SVG blueprint with callouts.
 

@@ -315,6 +315,22 @@ class ScultaRunner:
 # ---------------------------------------------------------------- lint
 LINT_FEEDBACK_CODES = ("PART_INTERSECTION", "SELF_INTERSECTION", "THIN_WALL", "FLOATING_SHELL")
 
+# sculta 0.5.1: sculta lint --profile general|mechanical|print|visual (aliases prop/asset = visual).
+LINT_PROFILES = ("general", "mechanical", "print", "visual")
+LINT_PROFILE_ALIASES = {"default": "general", "mech": "mechanical", "dfm": "print", "prop": "visual", "asset": "visual"}
+DEFAULT_LINT_PROFILE = "visual"  # prop/asset generation: small seated hardware overlaps are allowed
+
+
+def normalize_lint_profile(profile: str | None) -> str:
+    """Canonical lint profile name. None/"" -> $SCULTA_LINT_PROFILE, else DEFAULT_LINT_PROFILE (visual)."""
+    if profile is None or str(profile).strip() == "":
+        profile = os.environ.get("SCULTA_LINT_PROFILE", "").strip() or DEFAULT_LINT_PROFILE
+    p = str(profile).strip().lower()
+    p = LINT_PROFILE_ALIASES.get(p, p)
+    if p not in LINT_PROFILES:
+        raise ValueError(f"unknown lint profile {profile!r}; use one of {', '.join(LINT_PROFILES)}")
+    return p
+
 
 def _lint_unavailable(reason: str) -> dict:
     return {"available": False, "status": "unavailable", "clean": None, "issues": [], "contacts": [],
@@ -342,7 +358,7 @@ def lint_summary(lint: dict | None) -> str:
     return "Lint: " + ", ".join(parts)
 
 
-def parse_lint(data: dict | None, relaxed: bool = False) -> dict:
+def parse_lint(data: dict | None, relaxed: bool = False, profile: str | None = None) -> dict:
     """Normalize the JSON of `sculta lint --scene --json` (sculta 0.5.0)."""
     if not isinstance(data, dict):
         return _lint_unavailable("lint produced no JSON")
@@ -358,18 +374,29 @@ def parse_lint(data: dict | None, relaxed: bool = False) -> dict:
            "issues": issues, "contacts": contacts, "counts": counts,
            "warnings": list(data.get("warnings") or []), "boolean_approximate": data.get("boolean_approximate"),
            "relaxed": relaxed, "raw": data}
+    if profile is not None:
+        out["profile"] = profile
     out["status"] = "ok" if (out["clean"] and not issues) else "issues"
     out["feedback_codes"] = [c for c in LINT_FEEDBACK_CODES if counts.get(c)]
     out["summary"] = lint_summary(out)
     return out
 
 
-def run_lint(sculta_path: str, binary: str | None = None, timeout: int = 300, runner: "ScultaRunner | None" = None) -> dict:
+def run_lint(sculta_path: str, binary: str | None = None, timeout: int = 300, runner: "ScultaRunner | None" = None,
+             profile: str | None = None) -> dict:
     """Run `sculta lint --scene --json` on a .sculta script and return structured lint data.
 
     Retries with --no-strict when strict lint stops on an invariant violation (e.g. a self-intersecting
     surface), so SELF_INTERSECTION is still reported. Never raises: failures return
-    {"available": False, "status": "unavailable", ...}."""
+    {"available": False, "status": "unavailable", ...}.
+
+    profile (sculta 0.5.1): general | mechanical | print | visual (aliases prop/asset -> visual). None uses
+    $SCULTA_LINT_PROFILE, else "visual", the prop/asset preset that keeps the contact graph but does not
+    flag small seated hardware overlaps. A binary without --profile is retried without the flag."""
+    try:
+        prof = normalize_lint_profile(profile)
+    except ValueError as e:
+        return _lint_unavailable(str(e))
     try:
         b = runner.binary if runner is not None else resolve_sculta(binary)
     except Exception as e:  # noqa: BLE001
@@ -377,8 +404,11 @@ def run_lint(sculta_path: str, binary: str | None = None, timeout: int = 300, ru
     if not sculta_path or not os.path.exists(sculta_path):
         return _lint_unavailable(f"script not found: {sculta_path}")
 
+    use_profile = [True]
+
     def call(relaxed: bool):
-        cmd = [b, "lint", "--scene", "--json"] + (["--no-strict"] if relaxed else []) + [sculta_path]
+        cmd = ([b, "lint", "--scene", "--json"] + (["--profile", prof] if use_profile[0] else [])
+               + (["--no-strict"] if relaxed else []) + [sculta_path])
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
         return r, _loads(r.stdout)
 
@@ -386,12 +416,17 @@ def run_lint(sculta_path: str, binary: str | None = None, timeout: int = 300, ru
         r, data = call(False)
         relaxed = False
         if (not isinstance(data, dict) or "findings" not in data):
-            msg = (json.dumps(data) if isinstance(data, dict) else "") + (r.stderr or "")
-            if r.returncode == 3 or "invariant violation" in msg:
+            msg = (json.dumps(data) if isinstance(data, dict) else "") + (r.stderr or "") + (r.stdout or "")
+            low = msg.lower()
+            if use_profile[0] and ("--profile" in msg or "profile" in low) and ("unknown" in low or "unexpected" in low):
+                use_profile[0] = False
+                r, data = call(False)
+                msg = (json.dumps(data) if isinstance(data, dict) else "") + (r.stderr or "")
+            if (not isinstance(data, dict) or "findings" not in data) and (r.returncode == 3 or "invariant violation" in msg):
                 r, data = call(True)
                 relaxed = True
         if isinstance(data, dict) and "findings" in data:
-            return parse_lint(data, relaxed)
+            return parse_lint(data, relaxed, prof if use_profile[0] else "general")
         err = ""
         if isinstance(data, dict):
             err = str(data.get("error") or "")

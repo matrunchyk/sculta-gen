@@ -79,6 +79,9 @@ def build_parser() -> argparse.ArgumentParser:
                    help="also export the final model.sculta to extra formats in the output directory: "
                         "stl, step, 3mf, usdz, obj, svg (3-view blueprint). Comma-separated or repeated, "
                         "e.g. --export stl,step,svg or --export stl --export svg")
+    p.add_argument("--lint-profile", choices=["general", "mechanical", "print", "visual", "prop", "asset"], default=None,
+                   help="sculta lint --profile preset (default: $SCULTA_LINT_PROFILE or visual, which allows small "
+                        "seated hardware overlaps typical of props/assets; prop/asset are aliases of visual)")
     p.add_argument("--version", action="version", version=f"sculta-gen {__version__}")
     return p
 
@@ -119,7 +122,7 @@ def main(argv: list[str] | None = None) -> int:
                       max_image_size=args.max_image_size, sculta_bin=args.sculta_bin,
                       builder_mode="sculta" if args.raw_sculta else args.builder_mode,
                       build_timeout=args.build_timeout, postprocess=not args.no_postprocess,
-                      blender_bin=args.blender_bin)
+                      blender_bin=args.blender_bin, lint_profile=args.lint_profile)
     try:
         from .server import scrub_secrets
         m = generate_model(args.image, opts, log=lambda s: print("  " + scrub_secrets(s), flush=True))

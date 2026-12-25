@@ -1,4 +1,4 @@
-"""sculta_dsl - parametric helpers that write Sculta-Pipe scripts for sculta 0.5.0.
+"""sculta_dsl - parametric helpers that write Sculta-Pipe scripts for sculta 0.5.1.
 
 A build.py imports everything from here::
 
@@ -37,6 +37,7 @@ __all__ = [
     "repair_step", "decimate", "decimate_step", "unwrap", "tangents", "vcolor", "features", "check", "swing_clear",
     "slide_clear", "clearance", "grounded", "use_macro", "cbore_hole", "heatset_boss", "snap_hook", "gusset",
     "pip_hinge_leaf", "d_shaft", "oring_groove", "macro_call", "STDLIB_MACROS",
+    "map_surface_step", "map_surface", "extrude2d_expr", "fillet2d_corners",
 ]
 
 _IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -300,11 +301,41 @@ def capsule(name, r, h, pos=(0, 0, 0), rot=None, axis="z", mat=None, group=None,
                 pivot=pivot, extra_pipes=extra_pipes)
 
 
-def extrude_poly(name, points, z0=0.0, z1=1.0, holes=None, pos=None, rot=None, bevel=None, mat=None,
-                 group=None, pivot=None, scale=None, extra_pipes=None) -> str:
-    """Extrude a 2D polygon [(x, y), ...] along Z from z0 to z1 (use rot to orient it otherwise)."""
+def _plane(plane) -> str | None:
+    if plane is None:
+        return None
+    p = str(plane).strip().strip('"').strip("'").lower()
+    if p not in ("xy", "xz", "yz"):
+        raise ValueError(f"plane must be xy, xz or yz, got {plane!r}")
+    return p
+
+
+def extrude2d_expr(profile, d0=0.0, d1=1.0, holes=None, plane=None) -> str:
+    """extrude2d(...) expression (sculta 0.5.1 plane=).
+
+    profile is a point list [(x, y), ...] or a 2D profile expression string (rect2d(...), ...).
+    plane="xy" (default): profile in XY, extruded along Z from d0 to d1.
+    plane="xz": profile points are (x, z); extruded along Y from d0 to d1.
+    plane="yz": profile points are (y, z); extruded along X from d0 to d1.
+    """
+    prof = _pts(profile) if not isinstance(profile, str) else profile.strip()
     hs = f", holes=[{', '.join(_pts(hh) for hh in holes)}]" if holes else ""
-    return part(name, f"extrude2d({_pts(points)}, z0={_num(z0)}, z1={_num(z1)}{hs})", mat=mat, pos=pos, rot=rot,
+    pl = _plane(plane)
+    if pl is None or pl == "xy":
+        extra = ', plane="xy"' if pl else ""
+        return f"extrude2d({prof}, z0={_num(d0)}, z1={_num(d1)}{hs}{extra})"
+    return f'extrude2d({prof}, {_num(d0)}, {_num(d1)}{hs}, plane="{pl}")'
+
+
+def extrude_poly(name, points, z0=0.0, z1=1.0, holes=None, pos=None, rot=None, bevel=None, mat=None,
+                 group=None, pivot=None, scale=None, extra_pipes=None, plane=None) -> str:
+    """Extrude a 2D polygon [(x, y), ...] from z0 to z1.
+
+    plane=None keeps the legacy call extrude2d(points, z0=, z1=) (extrusion along Z).
+    plane="xz" treats the points as (x, z) and extrudes along Y; plane="yz" treats them as (y, z)
+    and extrudes along X (z0/z1 are then the start/end along that axis). No rot() needed.
+    """
+    return part(name, extrude2d_expr(points, z0, z1, holes=holes, plane=plane), mat=mat, pos=pos, rot=rot,
                 scale=scale, bevel=bevel, group=group, pivot=pivot, extra_pipes=extra_pipes)
 
 
@@ -690,13 +721,137 @@ def intersect2d(a, b) -> str:
     return chain(a, f"intersect2d({_ex(b)})")
 
 
-def fillet2d(profile, r, segs=None) -> str:
+def _is_point_list(v) -> bool:
+    return (isinstance(v, (list, tuple)) and len(v) > 0
+            and all(isinstance(p, (list, tuple)) for p in v))
+
+
+def _corner_pts(points) -> str:
+    out = []
+    for p in points:
+        p = tuple(p)
+        if len(p) not in (2, 3):
+            raise ValueError(f"fillet2d points must be (x, y) or (x, y, r), got {p!r}")
+        out.append("(" + ", ".join(_num(c) for c in p) + ")")
+    return "[" + ", ".join(out) + "]"
+
+
+def fillet2d_corners(points, radii=None, r=None, segs=None, closed=None) -> str:
+    """Per-corner fillet of a point list (sculta 0.5.1): fillet2d([(x, y, r), ...], r=, segs=, closed=).
+
+    points: [(x, y), ...] or [(x, y, r), ...]; radii: optional per-corner radius list (one per point),
+    zipped into the points. r= is the default radius for (x, y) points. closed=False fillets an open
+    polyline (its two end points are kept sharp) and returns the rounded polyline.
+    """
+    pts = [tuple(p) for p in points]
+    if radii is not None:
+        radii = list(radii)
+        if len(radii) != len(pts):
+            raise ValueError(f"radii must have one value per point ({len(pts)}), got {len(radii)}")
+        pts = [(p[0], p[1], radii[i]) for i, p in enumerate(pts)]
+    return ("fillet2d(" + _corner_pts(pts)
+            + _kw([("r", None if r is None else _num(r)),
+                   ("segs", None if segs is None else int(segs)),
+                   ("closed", None if closed is None else _num(bool(closed)))]) + ")")
+
+
+def fillet2d(profile, r=None, segs=None, closed=None, radii=None) -> str:
+    """Round the corners of a 2D profile.
+
+    Backward compatible: fillet2d(profile, r, segs=) -> profile | fillet2d(r, segs=).
+    sculta 0.5.1 additions:
+    - per-corner radii: pass a point list with radii, fillet2d([(x, y, r), ...], segs=), or a
+      separate radii=[...] list, or r=[...]; returns fillet2d([(x, y, r), ...], ...).
+    - open polylines: fillet2d(points, r=..., closed=False) returns the rounded open polyline.
+    - a bare point list without r uses the per-corner form with default radius 0 for (x, y) points.
+    """
+    if isinstance(r, (list, tuple)):
+        if radii is not None:
+            raise ValueError("pass per-corner radii either as r=[...] or radii=[...], not both")
+        radii, r = list(r), None
+    if _is_point_list(profile):
+        has_corner_r = any(len(tuple(p)) == 3 for p in profile)
+        if has_corner_r or radii is not None or closed is not None or r is None:
+            return fillet2d_corners(profile, radii=radii, r=r, segs=segs, closed=closed)
+        return chain(_pts(profile), f"fillet2d({_num(r)}" + _kw([("segs", None if segs is None else int(segs))]) + ")")
+    if radii is not None or closed is not None:
+        raise ValueError("per-corner radii / closed= need a list of (x, y) points as the profile")
+    if r is None:
+        raise ValueError("fillet2d needs a radius r")
     return chain(profile, f"fillet2d({_num(r)}" + _kw([("segs", None if segs is None else int(segs))]) + ")")
 
 
-def extrude_profile(name, profile, z0=0.0, z1=1.0, pipes=None, **kw) -> str:
-    """Extrude a 2D profile expression (from ellipse2d/union2d/...) along Z from z0 to z1."""
-    return _finish(name, f"{_ex(profile)} | extrude2d({_num(z0)}, {_num(z1)})", pipes, **kw)
+def extrude_profile(name, profile, z0=0.0, z1=1.0, pipes=None, plane=None, **kw) -> str:
+    """Extrude a 2D profile expression (from ellipse2d/union2d/fillet2d/...) from z0 to z1.
+
+    plane=None or "xy": along Z (legacy). plane="xz": the profile is drawn in XZ and extruded along Y;
+    plane="yz": drawn in YZ and extruded along X (sculta 0.5.1), so no rot() is needed.
+    """
+    pl = _plane(plane)
+    if pl is None or pl == "xy":
+        e = f"{_ex(profile)} | extrude2d({_num(z0)}, {_num(z1)})"
+    else:
+        e = f'{_ex(profile)} | extrude2d({_num(z0)}, {_num(z1)}, plane="{pl}")'
+    return _finish(name, e, pipes, **kw)
+
+
+# ------------------------------------------------------------------ v0.8.0: map_surface (sculta 0.5.1)
+MAP_SURFACE_MODES = ("project", "wrap", "radial")
+MAP_SURFACE_ANCHORS = ("base", "center", "top")
+_MAP_DIRS = ("x", "+x", "-x", "y", "+y", "-y", "z", "+z", "-z", "top", "bottom", "front", "back", "left", "right")
+
+
+def _map_dir(d) -> str:
+    if isinstance(d, str):
+        s = d.strip().strip('"').strip("'").lower()
+        if s not in _MAP_DIRS:
+            raise ValueError(f"map_surface dir must be one of {_MAP_DIRS} or a vector (x, y, z), got {d!r}")
+        return _fmt(s)
+    return _fmt(_vec3(d, "dir"))
+
+
+def map_surface_step(target, mode=None, dir=None, axis=None, offset=None, anchor=None, angle=None,
+                     span=None, subdivs=None) -> str:
+    """Return a map_surface(target, ...) pipe step (sculta 0.5.1).
+
+    Maps the piped flat detail mesh (knurling, ribs, text3d, vents, ...) onto the curved target mesh:
+    mode="project" (orthographic from dir, default), "wrap" (cylindrical around axis) or "radial"
+    (spherical toward the target center). offset shifts along the surface normal (negative embeds the
+    detail for a clean add/cut); anchor="base"|"center"|"top" picks which detail height sits at the
+    surface; angle/span (degrees) place and stretch a wrap; subdivs refines the detail first.
+    """
+    args = [_ex(target)]
+    if mode is not None:
+        m = str(mode).strip().strip('"').lower()
+        if m not in MAP_SURFACE_MODES:
+            raise ValueError(f"map_surface mode must be one of {MAP_SURFACE_MODES}, got {mode!r}")
+        args.append(f"mode={_fmt(m)}")
+    if dir is not None:
+        args.append("dir=" + _map_dir(dir))
+    if axis is not None:
+        args.append(f"axis={_axis(axis)}")
+    if offset is not None:
+        args.append(f"offset={_num(offset)}")
+    if anchor is not None:
+        a = str(anchor).strip().strip('"').lower()
+        if a not in MAP_SURFACE_ANCHORS:
+            raise ValueError(f"map_surface anchor must be one of {MAP_SURFACE_ANCHORS}, got {anchor!r}")
+        args.append(f"anchor={_fmt(a)}")
+    if angle is not None:
+        args.append(f"angle={_num(angle)}")
+    if span is not None:
+        args.append(f"span={_num(span)}")
+    if subdivs is not None:
+        args.append(f"subdivs={int(subdivs)}")
+    return "map_surface(" + ", ".join(args) + ")"
+
+
+def map_surface(name, detail, target, mode=None, dir=None, axis=None, offset=None, anchor=None, angle=None,
+                span=None, subdivs=None, pipes=None, **kw) -> str:
+    """Create part name = detail | map_surface(target, ...) (see map_surface_step)."""
+    step = map_surface_step(target, mode=mode, dir=dir, axis=axis, offset=offset, anchor=anchor, angle=angle,
+                            span=span, subdivs=subdivs)
+    return _finish(name, chain(detail, step), pipes, **kw)
 
 
 def inset_step(faces, amt, depth=None) -> str:

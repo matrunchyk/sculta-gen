@@ -301,6 +301,7 @@ def create_app(jobs_root: str | None = None, workers: int | None = None, dashboa
         max_image_size: int = Form(1600),
         builder_mode: str = Form("python"),
         postprocess: str = Form("true"),
+        lint_profile: str = Form(""),
     ):
         prov = normalize_provider(provider)
         if prov not in PROVIDERS:
@@ -316,6 +317,13 @@ def create_app(jobs_root: str | None = None, workers: int | None = None, dashboa
             pp = parse_bool(postprocess, True)
         except ValueError:
             raise HTTPException(status_code=400, detail="postprocess must be true or false") from None
+        lp = (lint_profile or "").strip().lower() or None
+        if lp is not None:
+            from .sculta_runner import normalize_lint_profile
+            try:
+                lp = normalize_lint_profile(lp)
+            except ValueError as e:
+                raise HTTPException(status_code=400, detail=str(e)) from None
         if not (1 <= iters <= 10):
             raise HTTPException(status_code=400, detail="iters must be between 1 and 10")
         ext = os.path.splitext(image.filename or "")[1].lower()
@@ -344,7 +352,7 @@ def create_app(jobs_root: str | None = None, workers: int | None = None, dashboa
         opts = GenOptions(provider=prov, model=model, out_dir=os.path.join(d, "out"), iters=iters,
                           max_repairs=max(0, max_repairs), prompt=prompt, input_mode=input_mode,
                           effort=effort or None, max_tokens=max_tokens or None, max_image_size=max_image_size,
-                          builder_mode=bm, postprocess=pp)
+                          builder_mode=bm, postprocess=pp, lint_profile=lp)
         job = {"job_id": job_id, "status": "queued", "provider": prov, "model": model, "iters": iters,
                "input_mode": input_mode, "iteration": 0, "stage": "queued", "error": None,
                "created_at": time.time(), "updated_at": time.time(), "builder_mode": bm, "postprocess": pp}

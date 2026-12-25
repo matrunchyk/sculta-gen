@@ -1,10 +1,11 @@
-# Sculta-Pipe language reference (sculta 0.5.0) — concise cheat sheet for generating .sculta models
+# Sculta-Pipe language reference (sculta 0.5.1) — concise cheat sheet for generating .sculta models
 
 Coordinates: **Z-up**, right-handed. Default unit = meters. Ground is usually z = 0.
 Rotations `rot(rx, ry, rz)` are in **degrees** around X, Y, Z.
 
 ## Statements
 - Assignment: `name = expr | op | op` — a pipeline; the `|` may continue on the next line.
+- A long expression may continue on the next line with a leading `+` (or after a trailing `+`), e.g. `pts = [(0, 0), (10, 0)]` followed by a new line `  + [(10, 6), (0, 6)]`.
 - `#` starts a comment (to end of line). `//` is floor division, NOT a comment. `/* */` is not supported.
 - Names starting with `_` (e.g. `_cutter`) are temporary helpers: they are excluded from `--scene` exports/renders.
 - Without `--scene`, only the LAST assigned part is exported/rendered. Multi-part models must be evaluated/rendered with `--scene`.
@@ -20,14 +21,15 @@ Common placement kwargs: `at=(x,y,z)` (center) or `at=[(x,y,z), ...]` (batch), `
 - `cyl(r, h, segs=32, axis=z)` — `axis` may be `x`, `y`, `z` (quoted `"x"` also accepted). Cylinder is centered along its axis.
 - `cone(r0, r1, h, segs=32, axis=z)`, `pipe(r_out, r_in, h, segs=32, axis=z)`
 - `sphere(r, segs=32, rings=)`, `icosphere(r, subdiv=1)`, `torus(R, r, segs=32, rings=)`
-- `extrude2d([(x,y), ...], z0=0, z1=1, holes=[[(x,y),...], ...])` — extrudes a 2D polygon along **Z** from z0 to z1. Use `| rot(...)` to orient it otherwise.
+- `extrude2d(profile_or_points, d0, d1, holes=[[(x,y),...], ...], plane="xy"|"xz"|"yz")` — extrudes a 2D polygon or profile from d0 to d1. `plane="xy"` (default) draws in XY and extrudes along **Z** (`z0=`/`z1=` also work); `plane="xz"` draws the profile as (x, z) and extrudes along **Y**; `plane="yz"` draws it as (y, z) and extrudes along **X**. Prefer `plane=` over a manual `| rot(...)`.
 - `revolve([(r,z), ...], segs=32)` — profile revolved around Z.
 - `loft([(z, [(x,y), ...]), ...], segs=24)`
 - `tube([(x,y,z), ...], r=0.08, closed=false)` — round tube through 3D points (hoses, cables, rails).
 - `arc_tube(center=(x,y,z), rx=, rz=, start=-90, end=90, r=0.08)` — elliptical arc tube in the XZ plane.
 - `bezier([(x,y,z), ...], segs=24)` — returns a smooth 3D path (list of points) to feed into `tube()` or `sweep()`, e.g. `tube(bezier([(0,0,0),(1,0,2),(3,0,1)]), r=0.05)`.
 - `sweep(profile2d, path3d, closed=false, up=)`
-- 2D sketch helpers: `rect2d(w, h, at=(0,0), r=0)`, `circle2d(r)`, `slot2d(length, width)`, `regpoly2d(n, r)`, `fillet2d(r)`, `chamfer2d(d)`; e.g. `rect2d(60, 40) | fillet2d(6) | extrude2d(0, 5)`.
+- 2D sketch helpers: `rect2d(w, h, at=(0,0), r=0)`, `circle2d(r)`, `slot2d(length, width)`, `regpoly2d(n, r)`, `fillet2d(r, segs=6)`, `chamfer2d(d)`; e.g. `rect2d(60, 40) | fillet2d(6) | extrude2d(0, 5)`.
+- Per-corner rounding: `fillet2d([(x, y, r), ...], r=0, segs=4, closed=true)` gives each corner its own radius (the third coordinate; `r=` is the default for plain (x, y) points). `closed=false` rounds an open polyline and returns the rounded polyline (usable as a path).
 - `text3d("TEXT", height=0.5, depth=0.1)`
 - `sheet([[(x,y,z),...],...], t=0.02)`
 
@@ -84,7 +86,7 @@ posts = inst(_post, at=[(i * 0.5, 0, 0) for i in range(8)])
 ## Practical tips
 - Place parts by computing coordinates explicitly; parts that should touch must share coordinates at the joint.
 - To lay a cylinder along X or Y, use `axis=x` / `axis=y` (or `rot`).
-- For a side-view profile drawn in the XZ plane (points `(x, z)`) with thickness along Y: write it as `extrude2d([(x, z), ...], 0, thickness)` and then `| rot(90, 0, 0)`. After that rotation the profile's second coordinate becomes Z and the extrusion runs along -Y (bbox y from -thickness to 0); `move()` it afterwards to center it.
+- For a side-view profile drawn in the XZ plane (points `(x, z)`) with thickness along Y: use `plane="xz"`, e.g. `extrude2d([(x, z), ...], -thickness/2, thickness/2, plane="xz")` (profile x -> X, profile second coordinate -> Z, extrusion along Y). For an end profile drawn as (y, z), use `plane="yz"` (extrusion along X). Symmetric bounds `-t/2, t/2` center the part.
 
 ## More primitives, curves and 2D sketches
 - `capsule(r, h)` — capsule of radius r and total height h (rounded ends), centered; accepts `axis=`, `at=`, `z0=`.
@@ -94,6 +96,20 @@ posts = inst(_post, at=[(i * 0.5, 0, 0) for i in range(8)])
 - `facets(points, faces, t=, offset=0, tags=)` — polyhedron from 3D corners and face index LISTS, e.g. `facets([(0,0,0),(1,0,0),(0,1,0),(0,0,1)], [[0,2,1],[0,1,3],[1,2,3],[2,0,3]])`. Faces must be lists (`[...]`), not tuples; keep winding consistent.
 - `loft([(z, [(x,y), ...]), ...], segs=24, t=0)` — `t=` > 0 makes a hollow loft with wall thickness t.
 - 2D: `ellipse2d(rx, ry, at=, segs=)`, `offset2d(d, join="miter"|"round", segs=)`, `union2d(b)`, `cut2d(b)`, `intersect2d(b)`; e.g. `rect2d(2, 1) | union2d(circle2d(0.8, at=(1, 0))) | cut2d(slot2d(0.5, 0.2)) | extrude2d(0, 0.3)`.
+
+## Surface mapping (map_surface, sculta 0.5.1)
+`detail | map_surface(target, mode="project"|"wrap"|"radial", dir="top"|"front"|"back"|"left"|"right"|(x,y,z), axis=z, offset=0.0, anchor="base"|"center"|"top", angle=0, span=0, subdivs=0)` — conforms a flat 3D detail mesh (knurling, checkering, ribs, bezels, `text3d`, vents) to a curved target surface.
+- `mode="project"` (default): orthographic projection onto the target from the outward side `dir` (default `top` = +Z).
+- `mode="wrap"`: cylindrical wrap around `axis` (detail X -> angle, Y -> axial, Z -> height); `span=` (degrees) stretches the wrap, `span=0` keeps 1:1 arc length; `angle=` rotates it.
+- `mode="radial"`: spherical projection toward the target's bounding-box center.
+- `offset` shifts along the surface normal; a small negative offset (e.g. -0.1) embeds the detail so a following `add`/`cut` joins cleanly. `anchor` chooses which detail height sits at the surface + offset. `subdivs` refines the detail before mapping.
+- `map_surface` is a pipe step on the detail mesh; `target` is a mesh (a temporary `_name` is convenient).
+```sculta
+_dome = sphere(10, segs=32, rings=16)
+proj_bar = box(4, 1.5, 1.0) | map_surface(_dome, mode="project", dir="top", offset=-0.1, subdivs=4)
+_cyl = cyl(8, 20, segs=48)
+wrap_rib = box(10, 1.2, 1.2) | map_surface(_cyl, mode="wrap", axis=z, offset=-0.1, subdivs=4)
+```
 
 ## Smooth booleans, deformations, face ops
 - Smooth (C1 filleted, watertight) booleans: `a | smooth_add(b, r)`, `a | smooth_cut(b, r)`, `a | smooth_intersect(b, r)` — r is the fillet radius at the junction. Use them for organic blends (limbs into a torso, handles into a body). They are slower and denser than `add`/`cut`.
@@ -127,3 +143,7 @@ def d_shaft(r, flat_depth, h) = circle2d(r) | cut2d(rect2d(2*r, 2*r, at=(2*r - f
 def oring_groove(r_id, width, depth, z0=0) = pipe(r_id + width, r_id, depth, z0=z0)
 ```
 `cbore_hole(...)` and `oring_groove(...)` are cutters: `plate | cut(cbore_hole(0.15, 0.3, 0.15, 0.5))`.
+
+## Checking and rendering
+- `sculta lint --scene --json --profile visual` (aliases `prop`, `asset`) is the hero-prop / visual-asset lint preset: it keeps the contact graph but does not flag small seated hardware overlaps (pins, screws, sights, inlays). Other presets: `general` (default of the CLI), `mechanical`, `print`. sculta-gen lints with the `visual` profile by default.
+- The built-in software renderer uses studio PBR shading (GGX, softbox reflections, ACES tone mapping) and a soft ground contact shadow in ISO views, so `--no-postprocess` previews are closer to the final look.

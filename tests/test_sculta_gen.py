@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import time
 
 import httpx
@@ -1477,7 +1478,8 @@ def test_run_lint_real_binary(tmp_path):
     from sculta_gen.sculta_runner import lint_prompt_section, run_lint
     bad = tmp_path / "bad.sculta"
     bad.write_text(LINT_BAD)
-    lint = run_lint(str(bad), binary=SCULTA_V070)
+    # the general profile reports the seated post overlap (the default visual profile allows it)
+    lint = run_lint(str(bad), binary=SCULTA_V070, profile="general")
     assert lint["available"] and lint["clean"] is False
     assert lint["counts"].get("PART_INTERSECTION") == 1 and lint["counts"].get("THIN_WALL") == 1
     assert any(c["kind"] == "Intersecting" and "min_distance" in c for c in lint["contacts"])
@@ -1501,6 +1503,7 @@ def test_run_lint_real_binary(tmp_path):
 
 @needs_sculta_v070
 def test_pipeline_lint_files_metadata_and_prompt(tmp_path, png, monkeypatch):
+    monkeypatch.setenv("SCULTA_LINT_PROFILE", "general")  # seated overlap is reported by the general profile
     bad = F + "sculta\n" + LINT_BAD + F
     good = F + "sculta\n" + LINT_GOOD + F
     m, out, calls, logs = _pipeline_with_responses(tmp_path, png, monkeypatch, [bad, good], iters=2,
@@ -1748,3 +1751,193 @@ def test_dashboard_has_lint_badge_exports_and_floor():
         assert '"' + label + '"' in html
     assert "/export/" in html and "/blueprint.svg" in html
     assert "objects/Reflector.js" in html and "buildStudioFloor" in html
+
+
+# ------------------------------------------------------------------ v0.8.0: sculta 0.5.1
+import sys as _sys
+
+DSL_DIR = os.path.join(os.path.dirname(__file__), "..", "sculta_gen", "assets")
+
+
+def _dsl():
+    if DSL_DIR not in _sys.path:
+        _sys.path.insert(0, DSL_DIR)
+    import importlib
+    import sculta_dsl
+    importlib.reload(sculta_dsl)
+    return sculta_dsl
+
+
+def _eval_parts(script_path, cwd=None):
+    import subprocess
+    r = subprocess.run([SCULTA_V070, "eval", "--scene", "--json", str(script_path)], cwd=cwd,
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr + r.stdout
+    data = json.loads(r.stdout)
+    assert data.get("ok") is True, data
+    return data["parts"]
+
+
+def _size(part):
+    return [round(b - a, 4) for a, b in zip(part["bbox_min"], part["bbox_max"])]
+
+
+def test_dsl_map_surface_step_syntax():
+    d = _dsl()
+    assert d.map_surface_step("_dome") == 'map_surface(_dome)'
+    assert d.map_surface_step("_dome", mode="project", dir="top", offset=-0.1, subdivs=4) == \
+        'map_surface(_dome, mode="project", dir="top", offset=-0.1, subdivs=4)'
+    assert d.map_surface_step("_cyl", mode="wrap", axis="z", offset=-0.1, anchor="center", angle=30, span=90) == \
+        'map_surface(_cyl, mode="wrap", axis=z, offset=-0.1, anchor="center", angle=30, span=90)'
+    assert d.map_surface_step("_dome", mode="radial", dir=(0, 0, 1)) == 'map_surface(_dome, mode="radial", dir=(0, 0, 1))'
+    for bad in (dict(mode="bend"), dict(anchor="middle-ish"), dict(dir="sideways"), dict(axis="w")):
+        with pytest.raises(ValueError):
+            d.map_surface_step("_dome", **bad)
+    d.map_surface("rib", "box(1, 0.2, 0.2)", "_cyl", mode="wrap", axis="z")
+    assert 'rib = box(1, 0.2, 0.2) | map_surface(_cyl, mode="wrap", axis=z)' in d.render()
+    assert {"map_surface", "map_surface_step", "extrude2d_expr", "fillet2d_corners"} <= set(d.__all__)
+
+
+def test_dsl_extrude_plane_and_fillet2d_syntax():
+    d = _dsl()
+    assert d.extrude2d_expr([(0, 0), (2, 0), (0, 1)], 0, 1) == "extrude2d([(0, 0), (2, 0), (0, 1)], z0=0, z1=1)"
+    assert d.extrude2d_expr("_prof", -3, 3, plane="xz") == 'extrude2d(_prof, -3, 3, plane="xz")'
+    assert d.extrude2d_expr([(0, 0), (1, 0), (0, 1)], -2, 2, plane="YZ") == \
+        'extrude2d([(0, 0), (1, 0), (0, 1)], -2, 2, plane="yz")'
+    with pytest.raises(ValueError):
+        d.extrude2d_expr("_p", 0, 1, plane="xw")
+    d.extrude_poly("legacy", [(0, 0), (2, 0), (2, 1), (0, 1)], 0, 0.5)
+    d.extrude_poly("side", [(0, 0), (2, 0), (2, 1), (0, 1)], -1, 1, plane="xz")
+    d.extrude_profile("prof_yz", d.rect2d(4, 2), -0.5, 0.5, plane="yz")
+    text = d.render()
+    assert "legacy = extrude2d([(0, 0), (2, 0), (2, 1), (0, 1)], z0=0, z1=0.5)" in text
+    assert 'side = extrude2d([(0, 0), (2, 0), (2, 1), (0, 1)], -1, 1, plane="xz")' in text
+    assert 'prof_yz = rect2d(4, 2) | extrude2d(-0.5, 0.5, plane="yz")' in text
+
+    # backward compatible uniform fillet
+    assert d.fillet2d("rect2d(10, 6)", 1.5) == "rect2d(10, 6) | fillet2d(1.5)"
+    assert d.fillet2d("rect2d(10, 6)", 1.5, segs=3) == "rect2d(10, 6) | fillet2d(1.5, segs=3)"
+    assert d.fillet2d([(0, 0), (4, 0), (4, 2), (0, 2)], 0.5) == "[(0, 0), (4, 0), (4, 2), (0, 2)] | fillet2d(0.5)"
+    # per-corner radii: (x, y, r) points, radii=[...], r=[...]
+    assert d.fillet2d([(0, 0, 0), (16, 0, 2.0), (16, 10, 1.5), (0, 10, 0)], segs=4) == \
+        "fillet2d([(0, 0, 0), (16, 0, 2), (16, 10, 1.5), (0, 10, 0)], segs=4)"
+    assert d.fillet2d([(0, 0), (10, 0), (10, 6), (0, 6)], radii=[0, 1, 2, 0.5]) == \
+        "fillet2d([(0, 0, 0), (10, 0, 1), (10, 6, 2), (0, 6, 0.5)])"
+    assert d.fillet2d([(0, 0), (10, 0), (10, 6)], [1, 0, 2]) == "fillet2d([(0, 0, 1), (10, 0, 0), (10, 6, 2)])"
+    assert d.fillet2d([(0, 0), (10, 0), (10, 10)], r=2.0, segs=4, closed=False) == \
+        "fillet2d([(0, 0), (10, 0), (10, 10)], r=2, segs=4, closed=false)"
+    with pytest.raises(ValueError):
+        d.fillet2d([(0, 0), (1, 0), (1, 1)], radii=[1, 2])
+    with pytest.raises(ValueError):
+        d.fillet2d("rect2d(1, 1)", radii=[1])
+    with pytest.raises(ValueError):
+        d.fillet2d("rect2d(1, 1)")
+
+
+def test_lint_profile_normalization(monkeypatch):
+    from sculta_gen.sculta_runner import normalize_lint_profile, run_lint
+    monkeypatch.delenv("SCULTA_LINT_PROFILE", raising=False)
+    assert normalize_lint_profile(None) == "visual"
+    assert normalize_lint_profile("") == "visual"
+    assert normalize_lint_profile("prop") == "visual" and normalize_lint_profile("ASSET") == "visual"
+    assert normalize_lint_profile("Mechanical") == "mechanical" and normalize_lint_profile("dfm") == "print"
+    monkeypatch.setenv("SCULTA_LINT_PROFILE", "general")
+    assert normalize_lint_profile(None) == "general"
+    assert normalize_lint_profile("visual") == "visual"  # explicit argument wins over the env
+    with pytest.raises(ValueError):
+        normalize_lint_profile("bogus")
+    assert run_lint("/nonexistent.sculta", profile="bogus")["available"] is False
+
+
+def test_run_lint_passes_profile_flag(tmp_path, monkeypatch):
+    from sculta_gen.sculta_runner import run_lint
+    monkeypatch.delenv("SCULTA_LINT_PROFILE", raising=False)
+    fake = tmp_path / "fakeculta"
+    fake.write_text("#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$(dirname \"$0\")/args.txt\"\n"
+                    "echo '{\"clean\": true, \"contacts\": [], \"findings\": [], \"warnings\": []}'\n")
+    fake.chmod(0o755)
+    p = tmp_path / "m.sculta"
+    p.write_text(LINT_GOOD)
+    res = run_lint(str(p), binary=str(fake))
+    args = (tmp_path / "args.txt").read_text().split()
+    assert args[:5] == ["lint", "--scene", "--json", "--profile", "visual"]
+    assert res["available"] and res["profile"] == "visual"
+    run_lint(str(p), binary=str(fake), profile="general")
+    assert (tmp_path / "args.txt").read_text().split()[4] == "general"
+
+    # an older binary without --profile visual support is retried without the flag
+    old = tmp_path / "oldculta"
+    old.write_text("#!/bin/sh\ncase \" $* \" in *\" --profile \"*) echo \"ERR: unknown lint profile 'visual' "
+                   "(valid: general, mechanical, print)\" >&2; exit 2;; esac\n"
+                   "echo '{\"clean\": true, \"contacts\": [], \"findings\": [], \"warnings\": []}'\n")
+    old.chmod(0o755)
+    res = run_lint(str(p), binary=str(old))
+    assert res["available"] and res["profile"] == "general"
+
+
+@needs_sculta_v070
+def test_real_sculta_v051_dsl_features(tmp_path):
+    d = _dsl()
+    import subprocess
+    ver = subprocess.run([SCULTA_V070, "--version"], capture_output=True, text=True).stdout.strip()
+    m = re.search(r"(\d+)\.(\d+)\.(\d+)", ver)
+    if m and tuple(int(x) for x in m.groups()) < (0, 5, 1):
+        pytest.skip(f"needs sculta >= 0.5.1, found {ver}")
+    d.sphere("_dome", 10)
+    d.box("_bar", (4, 1.5, 1.0))
+    d.map_surface("proj_bar", "_bar", "_dome", mode="project", dir="top", offset=-0.1, subdivs=4)
+    d.cyl("_cyl", 8, 20)
+    d.map_surface("wrap_rib", "box(10, 1.2, 1.2)", "_cyl", mode="wrap", axis="z", offset=-0.1, subdivs=4)
+    d.map_surface("rad_fin", "box(6, 1.0, 1.0)", "_dome", mode="radial", dir="top", offset=-0.1, subdivs=4)
+    d.raw("_prof = " + d.fillet2d([(0, 0, 0), (16, 0, 2.0), (16, 10, 1.5), (0, 10, 0)], segs=4))
+    d.part("side_xz", d.extrude2d_expr("_prof", -3, 3, plane="xz"))
+    d.extrude_poly("end_yz", [(0, 0), (16, 0), (16, 10), (0, 10)], -2, 2, plane="yz")
+    d.extrude_profile("piped_xz", d.fillet2d(d.rect2d(10, 6), 1.5), -1.5, 1.5, plane="xz")
+    d.raw("_open = " + d.fillet2d([(0, 0), (10, 0), (10, 10)], r=2.0, segs=4, closed=False))
+    d.raw("marker = box(len(_open), 1, 1, at=(30, 0, 0))")
+    d.raw("_radii = " + d.fillet2d([(0, 0), (10, 0), (10, 6), (0, 6)], radii=[0, 1, 2, 0.5]))
+    d.extrude_profile("radii_plate", "_radii", 0, 1)
+    d.raw("pts = [(0, 0), (10, 0)]\n  + [(10, 6), (0, 6)]")
+    d.raw("plus_plate = extrude2d(pts, 0, 1, at=(0, 20, 0))")
+    script = tmp_path / "v051.sculta"
+    script.write_text(d.render())
+    parts = _eval_parts(script)
+    for name in ("proj_bar", "wrap_rib", "rad_fin", "side_xz", "end_yz", "piped_xz", "radii_plate", "plus_plate"):
+        assert parts[name]["watertight"] is True, name
+    if True:
+        assert _size(parts["side_xz"]) == [16.0, 6.0, 10.0]
+        assert _size(parts["end_yz"]) == [4.0, 16.0, 10.0]
+        assert abs(_size(parts["piped_xz"])[1] - 3.0) < 1e-4
+        assert parts["proj_bar"]["bbox_min"][2] > 9.0  # detail sits on top of the dome
+        assert _size(parts["marker"])[0] >= 5.0  # open polyline fillet returned a usable path
+        assert _size(parts["plus_plate"]) == [10.0, 6.0, 1.0]
+
+
+@needs_sculta_v070
+def test_real_sculta_lint_profile_visual(tmp_path, monkeypatch):
+    from sculta_gen.sculta_runner import run_lint
+    monkeypatch.delenv("SCULTA_LINT_PROFILE", raising=False)
+    seat = tmp_path / "seat.sculta"
+    seat.write_text("p1 = box(20, 20, 10, at=(0, 0, 5))\np2 = cyl(1.2, 4, at=(0, 0, 9.5))\n")
+    general = run_lint(str(seat), binary=SCULTA_V070, profile="general")
+    visual = run_lint(str(seat), binary=SCULTA_V070)  # default profile
+    assert general["available"] and visual["available"]
+    if general.get("profile") == "general" and visual.get("profile") == "visual":
+        assert general["counts"].get("PART_INTERSECTION") == 1 and general["clean"] is False
+        assert "PART_INTERSECTION" not in visual["counts"] and visual["clean"] is True
+        assert any(c["kind"] == "Intersecting" for c in visual["contacts"])  # contact graph is kept
+        alias = run_lint(str(seat), binary=SCULTA_V070, profile="prop")
+        assert alias["profile"] == "visual" and alias["clean"] is True
+    # self-intersections are still reported (with the --no-strict retry) under the visual profile
+    selfx = tmp_path / "self.sculta"
+    selfx.write_text(LINT_SELF)
+    sl = run_lint(str(selfx), binary=SCULTA_V070, profile="visual")
+    assert sl["available"] and sl["counts"].get("SELF_INTERSECTION") == 1
+
+
+def test_cli_lint_profile_option():
+    from sculta_gen.cli import build_parser
+    assert build_parser().parse_args(["--lint-profile", "general"]).lint_profile == "general"
+    assert build_parser().parse_args([]).lint_profile is None
+    with pytest.raises(SystemExit):
+        build_parser().parse_args(["--lint-profile", "bogus"])

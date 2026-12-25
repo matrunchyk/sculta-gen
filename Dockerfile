@@ -2,8 +2,8 @@
 # ---------- Stage 1: build the sculta CLI (CPU-only, Rust) ----------
 FROM rust:1-slim AS sculta-builder
 ARG SCULTA_REPO=https://github.com/wrong-nebula/sculta
-# v0.5.0 plus one docs-only commit (README), matching the reference build used for development
-ARG SCULTA_REF=1c43ab1ed3bb613529f3b2ba2b8e09e61aabb2d6
+# Sculta v0.5.1 (tag v0.5.1)
+ARG SCULTA_REF=6b63c235f32a2a57ebeb0b914f04cd6b4e669208
 RUN apt-get update && apt-get install -y --no-install-recommends git pkg-config ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
