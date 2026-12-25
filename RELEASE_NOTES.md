@@ -1,5 +1,16 @@
 # Release Notes
 
+## v0.11.2 (2026-12-25)
+
+### Fixes
+
+- place authOverlay modal before inline script in dashboard.html (75410f1)
+
+### Other
+
+- migrate docs site from MkDocs to Fumadocs [skip release] (2a1dcf2)
+- add MkDocs Material docs site, Q&A recipes, llms.txt, and slim README [skip release] (d18dbfc)
+
 ## v0.11.1 (2026-12-25)
 
 ### Fixes
