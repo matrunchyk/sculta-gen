@@ -266,20 +266,14 @@ def render_tiles(tiles_dir, samples, stats, threads=0):
     scene.render.engine = "CYCLES"
     scene.cycles.device = "CPU"
     scene.cycles.samples = samples
-    denoiser_prop = scene.cycles.bl_rna.properties.get("denoiser")
-    denoiser_ids = {item.identifier for item in denoiser_prop.enum_items} if denoiser_prop else set()
-    if "OPENIMAGEDENOISE" in denoiser_ids:
-        try:
-            scene.cycles.denoiser = "OPENIMAGEDENOISE"
-            scene.cycles.use_denoising = True
-            stats["denoiser"] = "OPENIMAGEDENOISE"
-        except Exception as exc:
-            scene.cycles.use_denoising = False
-            stats["denoiser"] = None
-            stats["denoiser_warning"] = str(exc)
-    else:
+    try:
+        scene.cycles.denoiser = "OPENIMAGEDENOISE"
+        scene.cycles.use_denoising = True
+        stats["denoiser"] = "OPENIMAGEDENOISE"
+    except Exception as exc:
         scene.cycles.use_denoising = False
         stats["denoiser"] = None
+        stats["denoiser_warning"] = str(exc)
     scene.cycles.max_bounces = 4
     scene.cycles.glossy_bounces = 2
     scene.cycles.transmission_bounces = 4

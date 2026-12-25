@@ -220,8 +220,8 @@ jobs:
             $sources
           docker buildx imagetools inspect "${IMAGE}:${VERSION}"
           inspect_json=$(docker buildx imagetools inspect --raw "${IMAGE}:${VERSION}")
-          echo "$inspect_json" | grep -q '"architecture":"amd64"'
-          echo "$inspect_json" | grep -q '"architecture":"arm64"'
+          echo "$inspect_json" | jq -e '.manifests[] | select(.platform.os == "linux" and .platform.architecture == "amd64")' >/dev/null
+          echo "$inspect_json" | jq -e '.manifests[] | select(.platform.os == "linux" and .platform.architecture == "arm64")' >/dev/null
           digest=$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "${IMAGE}:${VERSION}")
           echo "digest=${digest}" >> "$GITHUB_OUTPUT"
 
