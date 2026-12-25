@@ -11,11 +11,28 @@ from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from .cli_backends import BACKENDS, BACKEND_ALIASES
+from .env import env_get
 from .providers.base import ProviderError, ProviderResult, RateLimitError
 
 WORKER_PROTOCOL_VERSION = 1
 DEFAULT_COOLDOWN_S = 900.0
 DEFAULT_SLOT_WAIT_S = 1800.0
+DEFAULT_WORKER_WAIT_TIMEOUT_S = 180.0
+MAX_DISCONNECT_RETRIES = 3
+
+
+class WorkerUnavailableError(ProviderError):
+    """No healthy worker connected, or none reconnected within the grace window."""
+
+
+def default_worker_wait_timeout_s() -> float:
+    raw = env_get("SCULTA_GEN_WORKER_WAIT_TIMEOUT_S", default="")
+    if not raw:
+        return DEFAULT_WORKER_WAIT_TIMEOUT_S
+    try:
+        return max(0.0, float(raw))
+    except ValueError:
+        return DEFAULT_WORKER_WAIT_TIMEOUT_S
 
 
 def parse_worker_model_spec(spec: str | None) -> tuple[str | None, str | None]:
@@ -213,6 +230,7 @@ class WorkerRegistry:
         scrubber: Callable[[str], str] | None = None,
         default_cooldown_s: float = DEFAULT_COOLDOWN_S,
         slot_wait_s: float = DEFAULT_SLOT_WAIT_S,
+        worker_wait_timeout_s: float | None = None,
     ) -> None:
         self._cond = threading.Condition()
         self._workers: dict[str, WorkerSession] = {}
@@ -220,6 +238,10 @@ class WorkerRegistry:
         self._scrubber = scrubber or (lambda s: s)
         self._default_cooldown_s = max(1.0, float(default_cooldown_s))
         self._slot_wait_s = max(0.0, float(slot_wait_s))
+        if worker_wait_timeout_s is None:
+            self._worker_wait_timeout_s = default_worker_wait_timeout_s()
+        else:
+            self._worker_wait_timeout_s = max(0.0, float(worker_wait_timeout_s))
 
     def _notify_change(self) -> None:
         cb = self._on_change
@@ -490,6 +512,52 @@ class WorkerRegistry:
                     return None, min_cd
                 self._cond.wait(timeout=min(0.25, max(0.05, deadline - now)))
 
+    def _matching_state_locked(
+        self,
+        wanted_backend: str | None,
+        exclude: set[str],
+        now: float,
+    ) -> tuple[bool, bool]:
+        """Return (busy_healthy, connected_matching) for workers matching *wanted_backend*."""
+        busy_healthy = False
+        connected = False
+        for w in self._workers.values():
+            if w.closed or not w.matches(wanted_backend):
+                continue
+            connected = True
+            if w.worker_id in exclude:
+                continue
+            if w.cooldown_until > now:
+                continue
+            if w.active >= w.concurrency:
+                busy_healthy = True
+        return busy_healthy, connected
+
+    def _wait_for_reconnect(
+        self,
+        wanted_backend: str | None,
+        exclude: set[str],
+        timeout_s: float,
+    ) -> bool:
+        """Wait up to *timeout_s* for a matching worker to become usable.
+
+        Returns True if a free healthy worker, a busy healthy worker, or a
+        rate-limited matching worker is present before the deadline.
+        """
+        if timeout_s <= 0:
+            return False
+        deadline = time.time() + timeout_s
+        with self._cond:
+            while True:
+                now = time.time()
+                self._clear_expired_cooldowns_locked(now)
+                chosen, busy_healthy, min_cd = self._pick_locked(wanted_backend, exclude, now)
+                if chosen is not None or busy_healthy or min_cd is not None:
+                    return True
+                if now >= deadline:
+                    return False
+                self._cond.wait(timeout=min(0.25, max(0.01, deadline - now)))
+
     def dispatch(
         self,
         model: str,
@@ -501,6 +569,7 @@ class WorkerRegistry:
         on_progress: Callable[[dict[str, Any]], None] | None = None,
         heartbeat_s: float = 15.0,
         slot_wait_s: float | None = None,
+        wait_timeout_s: float | None = None,
     ) -> ProviderResult:
         """Dispatch an LLM request to a matching healthy worker with per-worker 429 failover."""
         wanted_backend, model_override = parse_worker_model_spec(model)
@@ -509,6 +578,21 @@ class WorkerRegistry:
         tried: set[str] = set()
         last_rl_err: RateLimitError | None = None
         last_err: ProviderError | None = None
+        disconnect_retries = 0
+        grace = (
+            self._worker_wait_timeout_s
+            if wait_timeout_s is None
+            else max(0.0, float(wait_timeout_s))
+        )
+
+        def _unavailable() -> WorkerUnavailableError:
+            backend_label = wanted_backend or "any"
+            detail = f": {last_err}" if last_err is not None else ""
+            return WorkerUnavailableError(
+                f"no healthy worker connected for backend {backend_label!r}"
+                f" within {grace:g}s grace window{detail}; "
+                "ask a worker host to run 'sculta-gen connect'"
+            )
 
         while True:
             worker, min_cd = self._acquire_worker(wanted_backend, tried, wait_deadline)
@@ -523,13 +607,24 @@ class WorkerRegistry:
                         f"(retry in ~{int(max(1, round(min_cd)))}s)",
                         retry_after=min_cd,
                     )
-                if last_err is not None:
-                    raise last_err
-                backend_label = wanted_backend or "any"
-                raise ProviderError(
-                    f"no healthy worker connected for backend {backend_label!r}; "
-                    "ask a worker host to run 'sculta-gen connect'"
-                )
+                with self._cond:
+                    busy_healthy, _connected = self._matching_state_locked(
+                        wanted_backend, tried, time.time()
+                    )
+                if busy_healthy:
+                    # Matching workers stayed busy until the slot-wait deadline.
+                    if last_err is not None:
+                        raise last_err
+                    backend_label = wanted_backend or "any"
+                    raise ProviderError(
+                        f"no healthy worker connected for backend {backend_label!r}; "
+                        "ask a worker host to run 'sculta-gen connect'"
+                    )
+                if disconnect_retries > MAX_DISCONNECT_RETRIES:
+                    raise _unavailable()
+                if self._wait_for_reconnect(wanted_backend, tried, grace):
+                    continue
+                raise _unavailable()
 
             self._notify_change()
 
@@ -553,7 +648,8 @@ class WorkerRegistry:
                 if worker.closed:
                     worker.active = max(0, worker.active - 1)
                     self._cond.notify_all()
-                    tried.add(worker.worker_id)
+                    # Do not exclude this id: the same worker may reconnect with it.
+                    disconnect_retries += 1
                     last_err = ProviderError(f"worker {worker.name} disconnected")
                     self._notify_change()
                     continue
@@ -629,7 +725,9 @@ class WorkerRegistry:
                     if worker.active > 0 and not worker.closed:
                         worker.active -= 1
                     self._cond.notify_all()
-                tried.add(worker.worker_id)
+                # The worker is gone; a reconnect may reuse the same worker_id.
+                tried.discard(worker.worker_id)
+                disconnect_retries += 1
                 last_err = ProviderError(pending.error or f"worker {worker.name} disconnected")
                 self._notify_change()
                 continue

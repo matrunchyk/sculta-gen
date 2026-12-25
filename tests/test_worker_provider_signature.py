@@ -107,7 +107,7 @@ def test_inline_local_images_converts_paths_to_data_urls(tmp_path: Path):
 
 
 def test_worker_provider_without_workers_raises_clear_error():
-    registry = WorkerRegistry()
+    registry = WorkerRegistry(worker_wait_timeout_s=0)
     prov = get_provider("worker", registry=registry)
     assert prov.available is False
     with pytest.raises(ProviderError, match="no healthy worker connected"):

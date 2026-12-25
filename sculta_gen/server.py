@@ -35,7 +35,7 @@ from .providers import (
 )
 from .sculta_runner import EXPORT_FORMATS, ScultaNotFound, draw_blueprint, export_model, resolve_sculta, sculta_version
 from .tokens import OPEN_PRINCIPAL, ROOT_PRINCIPAL, TokenPrincipal, TokenStore, default_tokens_path
-from .worker_pool import WORKER_PROTOCOL_VERSION, WorkerRegistry
+from .worker_pool import WORKER_PROTOCOL_VERSION, WorkerRegistry, WorkerUnavailableError
 
 ALLOWED_FILES = {
     "model.glb": "model/gltf-binary",
@@ -558,6 +558,14 @@ def _run_job(
             f"watertight={g.get('watertight')} glb_bytes={g.get('glb_bytes')}")
         _update_job(d, status="completed", stage="completed", status_note=None, finished_at=time.time())
     except Exception as e:  # noqa: BLE001
+        if isinstance(e, WorkerUnavailableError):
+            note = scrub_secrets(
+                f"Auto-paused: no worker reconnected within the grace window: {type(e).__name__}: {e}"
+            )[:1000]
+            log("WORKER_UNAVAILABLE: " + note)
+            log(f"DONE job={job_id} status=paused elapsed={round(time.time() - t0, 1)}s reason=worker_unavailable")
+            _update_job(d, status="paused", stage="paused", error=None, status_note=note, finished_at=None)
+            return
         if _auto_pause_enabled() and _is_rate_limit_exception(e):
             note = scrub_secrets(f"Auto-paused on rate limit: {type(e).__name__}: {e}")[:1000]
             log("RATE_LIMIT: " + note)

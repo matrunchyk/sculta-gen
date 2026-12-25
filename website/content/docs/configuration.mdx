@@ -17,6 +17,7 @@ All `sculta-gen` settings use the canonical **`SCULTA_GEN_*`** prefix. Upstream 
 | `SCULTA_GEN_JOBS_DIR` | `/data/jobs` | Persistent job storage directory (`--jobs-dir` overrides) |
 | `SCULTA_GEN_WORKERS` | `2` | Maximum concurrent generation jobs on the server (`--workers` overrides) |
 | `SCULTA_GEN_AUTO_PAUSE_ON_RATE_LIMIT` | `true` | Auto-pause the queue and return the job to `paused` when rate-limited (after worker failover) |
+| `SCULTA_GEN_WORKER_WAIT_TIMEOUT_S` | `180` | Seconds to wait for a healthy remote worker to connect or reconnect before pausing the job instead of failing it |
 | `SCULTA_GEN_OPENAI_BASE_URL` | — | Base URL for `provider=openai-compat` (e.g. `http://host.docker.internal:8765/v1`); falls back to standard `OPENAI_BASE_URL` |
 | `SCULTA_GEN_BRIDGE_TOKEN` | unset (open) | Optional Bearer token checked by `sculta-gen bridge` and sent by `openai-compat` |
 | `SCULTA_GEN_CODEX_BIN` | `PATH` | Explicit path to the `codex` executable |
