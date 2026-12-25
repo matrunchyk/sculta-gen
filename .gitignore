@@ -15,4 +15,7 @@ screenshots_v*/
 dashboard_preview.png
 *.glb
 *.sculta
-site/
+website/node_modules/
+website/.next/
+website/out/
+website/.source/

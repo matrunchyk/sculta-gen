@@ -1,4 +1,7 @@
-# API & WebSocket Reference
+---
+title: API & WebSocket Reference
+description: Complete HTTP REST endpoints, POST /jobs multipart fields, WS /ws events, WS /ws/worker protocol, and local bridge routes.
+---
 
 When `SCULTA_GEN_AUTH_TOKEN` is set on the server, pass the token on every **Protected** route using one of:
 
@@ -11,7 +14,7 @@ Public routes (`GET /health`, `GET /dashboard*`) never expose secrets.
 ## Server HTTP Endpoints
 
 | Endpoint | Auth | Description |
-|---|---|---|
+| --- | --- | --- |
 | `GET /health` | Public | Versions, configured providers, `auth_required`, `workers_online`, `workers_healthy`, `worker_backends`, queue pause state and counts |
 | `GET /workers` | Protected | Connected reverse-bridge workers, backends, active/completed/failed/rate-limit counters, cooldown timers |
 | `GET /queue` | Protected | Global queue pause state, reason, pending count, status counts |
@@ -36,7 +39,7 @@ Public routes (`GET /health`, `GET /dashboard*`) never expose secrets.
 ## `POST /jobs` Multipart Fields
 
 | Field | Default | Description |
-|---|---|---|
+| --- | --- | --- |
 | `image` | *(required)* | Input image file (PNG / JPG / WebP) |
 | `provider` | *(required)* | `openai`, `anthropic`, `gemini`, `openai-compat`, `cli`, or `worker` |
 | `model` | *(required)* | Model name (e.g. `gpt-5`, `claude-opus-5-6`, `codex`, `auto`, `codex/<model>`) |
@@ -78,7 +81,7 @@ Message types: `register`, `llm_request`, `llm_chunk`, `llm_result`, `llm_error`
 When `--token` or `SCULTA_GEN_BRIDGE_TOKEN` is set, `/v1/*` requires `Authorization: Bearer <token>`.
 
 | Endpoint | Auth | Description |
-|---|---|---|
+| --- | --- | --- |
 | `GET /health` | Public | Bridge status, version, `default_backend`, `concurrency`, `auth_required`, detected backends |
 | `GET /v1/models` | Protected | Available CLI backends (`codex`, `claude`, `agent`) in OpenAI model list format |
 | `POST /v1/chat/completions` | Protected | OpenAI-compatible chat completions (supports JSON and SSE streaming, multimodal images, returns HTTP `429` with `Retry-After` on quota limits) |

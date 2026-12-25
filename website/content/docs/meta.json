@@ -1,0 +1,14 @@
+{
+  "title": "Documentation",
+  "pages": [
+    "index",
+    "getting-started",
+    "subscriptions-and-connect",
+    "job-pool-and-dashboard",
+    "recipes-and-qa",
+    "---Reference---",
+    "api-reference",
+    "configuration",
+    "agents"
+  ]
+}

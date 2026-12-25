@@ -1,4 +1,7 @@
-# Getting Started
+---
+title: Getting Started
+description: 30-second Docker Quickstart, Docker Compose, native macOS/Linux installation, first generation, and output files.
+---
 
 Run `sculta-gen` with Docker (everything pre-installed, multi-arch `amd64` + `arm64`) or install it natively on macOS/Linux.
 
@@ -15,8 +18,9 @@ docker run -d --name sculta-gen -p 8000:8000 \
 
 Open **[http://localhost:8000/dashboard](http://localhost:8000/dashboard)**, drop a reference image, and click **Create**.
 
-!!! tip "Use another provider or no API key at all"
-    Pass `-e ANTHROPIC_API_KEY="..."` or `-e GEMINI_API_KEY="..."` for other cloud APIs — or skip API keys completely with your own CLI subscription via [`sculta-gen bridge`](subscriptions-and-connect.md#mode-a-local-host-bridge-docker).
+<Callout type="idea" title="Use another provider or no API key at all">
+Pass `-e ANTHROPIC_API_KEY="..."` or `-e GEMINI_API_KEY="..."` for other cloud APIs — or skip API keys completely with your own CLI subscription via [`sculta-gen bridge`](/docs/subscriptions-and-connect#mode-a-local-host-bridge-docker).
+</Callout>
 
 ### Docker Compose
 
@@ -45,15 +49,15 @@ Python 3.10+ (3.12 recommended):
 pip install git+https://github.com/matrunchyk/sculta-gen.git@v0.11.1
 ```
 
-Requirements depend on what you want to do on that machine:
+Requirements depend on the role of that machine:
 
 | Role | Required on host |
-|---|---|
+| --- | --- |
 | Remote worker (`sculta-gen connect`) | Python 3.10+ and an authenticated CLI (`codex`, `claude`, or `agent`) |
 | Local HTTP bridge (`sculta-gen bridge`) | Python 3.10+ and an authenticated CLI (`codex`, `claude`, or `agent`) |
 | Full local CAD generation / server | Python 3.10+, `sculta` CLI (`0.5.1`), and optional `blender` (`4.2+`) for PBR polish & Cycles renders |
 
-Check what is available:
+Verify the installation:
 
 ```bash
 sculta-gen --version
@@ -62,16 +66,17 @@ sculta-gen --help
 
 ## Your First Generation
 
-=== "Web Dashboard"
-
-    1. Open [http://localhost:8000/dashboard](http://localhost:8000/dashboard).
-    2. Click **+ New Job**.
-    3. Upload one image (single 3D view or multi-view collage).
-    4. Choose a provider and model (for example `openai` / `gpt-5` or `openai-compat` / `codex`).
-    5. Watch iterations stream live over WebSocket, then inspect **Input vs Render**, **3D Preview**, and **Iterations**.
-
-=== "HTTP API (curl)"
-
+<Tabs items={['Web Dashboard', 'HTTP API (curl)', 'One-Shot CLI (Docker)', 'One-Shot CLI (Native)']}>
+  <Tab value="Web Dashboard">
+    <Steps>
+      <Step>Open **http://localhost:8000/dashboard**.</Step>
+      <Step>Click **+ New Job**.</Step>
+      <Step>Upload one image (single 3D view or multi-view collage).</Step>
+      <Step>Choose a provider and model (for example `openai` / `gpt-5` or `openai-compat` / `codex`).</Step>
+      <Step>Watch iterations stream live over WebSocket, then inspect **Input vs Render**, **3D Preview**, and **Iterations**.</Step>
+    </Steps>
+  </Tab>
+  <Tab value="HTTP API (curl)">
     ```bash
     curl -X POST http://localhost:8000/jobs \
       -F image=@excavator.png \
@@ -82,9 +87,8 @@ sculta-gen --help
     ```
 
     Poll `GET /jobs/{id}` or subscribe to `WS /ws?job_id={id}` for real-time progress.
-
-=== "One-Shot CLI (Docker)"
-
+  </Tab>
+  <Tab value="One-Shot CLI (Docker)">
     ```bash
     docker run --rm \
       -v "$PWD:/work" \
@@ -96,9 +100,8 @@ sculta-gen --help
       --export stl,step,svg \
       --out /work/out
     ```
-
-=== "One-Shot CLI (Native)"
-
+  </Tab>
+  <Tab value="One-Shot CLI (Native)">
     ```bash
     sculta-gen excavator.png \
       --provider cli \
@@ -107,13 +110,15 @@ sculta-gen --help
       --export stl,step,svg \
       --out ./out
     ```
+  </Tab>
+</Tabs>
 
 ## Output Files
 
 Every completed job writes a self-contained folder under `SCULTA_GEN_JOBS_DIR/<job_id>/` (or `--out` in CLI mode):
 
 | File | Description |
-|---|---|
+| --- | --- |
 | `model.glb` | Final PBR-polished, rigged glTF binary (or raw `sculta` export if `--no-postprocess` / no Blender) |
 | `model_raw.glb` | Pre-Blender glTF straight from `sculta convert --repair` |
 | `rig.json` | Three.js articulation manifest (pivots, hinge/slide/spin axes in Y-up, emissive lights, `paint_*` materials) |

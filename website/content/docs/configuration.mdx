@@ -1,11 +1,14 @@
-# Configuration
+---
+title: Configuration
+description: Canonical SCULTA_GEN_* environment variables, upstream sculta build/runtime variables, standard provider keys, and security notes.
+---
 
 All `sculta-gen` settings use the canonical **`SCULTA_GEN_*`** prefix. Upstream `sculta` binary settings use `SCULTA_BIN`, `SCULTA_REPO`, and `SCULTA_REF`. Provider credentials use standard upstream environment variable names.
 
 ## `sculta-gen` Environment Variables (`SCULTA_GEN_*`)
 
 | Variable | Default | Purpose |
-|---|---|---|
+| --- | --- | --- |
 | `SCULTA_GEN_AUTH_TOKEN` | unset (open) | Require Bearer / `X-API-Key` / `?token=` auth on `/jobs*`, `/queue*`, `/workers*`, `WS /ws`, and `WS /ws/worker`. Also read as default `--token` for `sculta-gen connect` |
 | `SCULTA_GEN_SERVER_URL` | — | Default `--server` URL for `sculta-gen connect` |
 | `SCULTA_GEN_DASHBOARD` | off | `1`, `true`, `yes`, or `on` enables `/dashboard` (`--dashboard` CLI flag wins) |
@@ -27,7 +30,7 @@ All `sculta-gen` settings use the canonical **`SCULTA_GEN_*`** prefix. Upstream 
 ## Upstream `sculta` Variables
 
 | Variable | Default | Purpose |
-|---|---|---|
+| --- | --- | --- |
 | `SCULTA_BIN` | `PATH` | Path to the upstream Rust `sculta` binary (`--sculta-bin` overrides) |
 | `SCULTA_REPO` | `https://github.com/wrong-nebula/sculta` | Docker build-arg (`ARG`) specifying the upstream `sculta` git repository |
 | `SCULTA_REF` | pinned v0.5.1 commit | Docker build-arg (`ARG`) specifying the upstream `sculta` commit/tag |
@@ -35,7 +38,7 @@ All `sculta-gen` settings use the canonical **`SCULTA_GEN_*`** prefix. Upstream 
 ## Standard Provider Variables
 
 | Variable | Used by |
-|---|---|
+| --- | --- |
 | `OPENAI_API_KEY` | `provider=openai` (and fallback token for `openai-compat` if `SCULTA_GEN_BRIDGE_TOKEN` is unset) |
 | `OPENAI_BASE_URL` | Standard fallback base URL for `provider=openai-compat` when `SCULTA_GEN_OPENAI_BASE_URL` is unset |
 | `ANTHROPIC_API_KEY` | `provider=anthropic` |
@@ -44,6 +47,8 @@ All `sculta-gen` settings use the canonical **`SCULTA_GEN_*`** prefix. Upstream 
 
 ## Security Notes
 
+<Callout type="info" title="Zero-secret execution">
 - No tokens or API keys are ever persisted in `request.json`, `job.json`, or `queue_state.json`.
 - `build.py` and `blender_post.py` run with stripped environments so generated code cannot read host credentials.
 - Token comparisons always use constant-time `hmac.compare_digest`.
+</Callout>

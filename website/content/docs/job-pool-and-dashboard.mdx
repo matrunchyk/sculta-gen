@@ -1,22 +1,27 @@
-# Job Pool & Dashboard
+---
+title: Job Pool & Dashboard
+description: Persistent paused/queued pool, multi-file upload, container restart survival, auto-pause on 429, and the live Three.js rigging dashboard.
+---
 
 Enable the built-in Three.js dashboard with `--dashboard` or `SCULTA_GEN_DASHBOARD=1`. All live updates flow over a single WebSocket (`WS /ws`) — **zero HTTP polling**.
 
-![sculta-gen 3D dashboard preview showing the excavator rigged on a reflective matte studio floor](dashboard-3d.png)
+![sculta-gen 3D dashboard preview showing the excavator rigged on a reflective matte studio floor](/images/dashboard-3d.png)
 
 ## Persistent `paused` / `queued` Pool
 
-You do not need an external batch script to process dozens of images. Upload the entire batch upfront as `paused`, then let the server drain it at your own pace:
+You do not need an external batch script to process dozens of images. Upload the entire batch upfront as `paused`, then drain it at your own pace:
 
-1. Open **[http://localhost:8000/dashboard](http://localhost:8000/dashboard)** and click **+ New Job**.
-2. Select multiple reference images (batch upload).
-3. Check **Add paused (to pool)** (or pass `paused=true` to `POST /jobs`).
-4. When ready, start individual jobs (**Resume**) or click **Resume all**.
+<Steps>
+  <Step>Open **http://localhost:8000/dashboard** and click **+ New Job**.</Step>
+  <Step>Select multiple reference images (batch upload).</Step>
+  <Step>Check **Add paused (to pool)** (or pass `paused=true` to `POST /jobs`).</Step>
+  <Step>When ready, start individual jobs (**Resume**) or click **Resume all**.</Step>
+</Steps>
 
 ### Job & queue controls
 
 | Scope | Action | HTTP Endpoint |
-|---|---|---|
+| --- | --- | --- |
 | Global queue | Pause dispatching new queued jobs (in-flight jobs finish cleanly) | `POST /queue/pause` |
 | Global queue | Resume dispatching queued jobs | `POST /queue/resume` |
 | All jobs | Resume every `paused` job in creation order | `POST /jobs/resume-all` |
@@ -36,7 +41,7 @@ With `SCULTA_GEN_AUTO_PAUSE_ON_RATE_LIMIT=true` (the **default**):
 
 - For `provider=worker`, per-worker failover runs first across all healthy matching workers.
 - If **no** healthy worker remains (or when using `openai-compat` / `cli` / cloud API keys), the server pauses the global queue and returns the affected job to `paused` instead of failing the rest of your pool.
-- Once your subscription window resets, call **Resume all** + **Resume queue** in `/dashboard` (or `POST /jobs/resume-all` and `POST /queue/resume`).
+- Once your subscription window resets, click **Resume all** and **Resume queue** in `/dashboard` (or call `POST /jobs/resume-all` and `POST /queue/resume`).
 
 ## The Three-Page Dashboard
 
@@ -55,7 +60,7 @@ With `SCULTA_GEN_AUTO_PAUSE_ON_RATE_LIMIT=true` (the **default**):
 - **Downloads & Exports**: `model.glb`, `model_raw.glb`, `rig.json`, `build.py`, `model.sculta`, `STL`, `STEP`, `3MF`, `USDZ`, `OBJ`, and 3-view orthographic `SVG` blueprint.
 - **Live Log Tail**: real-time streaming of LLM chunks, connectivity reports, lint findings, and Blender progress.
 
-![Headless Blender Cycles 2×2 studio render sheet](cycles-render.png)
+![Headless Blender Cycles 2×2 studio render sheet](/images/cycles-render.png)
 
 ### 3. Settings (`/dashboard/settings`)
 

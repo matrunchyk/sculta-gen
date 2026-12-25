@@ -1,0 +1,57 @@
+---
+title: Overview & Architecture
+description: Turn one reference image into a game-ready, rigged 3D .glb with parametric Python CAD, headless Blender PBR, CLI subscriptions, and distributed workers.
+---
+
+![sculta-gen: a parametric CAD wireframe of an excavator transitioning into a polished PBR render](/images/hero.png)
+
+`sculta-gen` takes **one reference image** (a single 3D view or a multi-view collage) and iteratively builds a clean, watertight, articulated `model.glb` plus `rig.json`. Instead of black-box mesh diffusion, the vision LLM writes **editable, parametric Python CAD** (`build.py`) compiled with [sculta](https://github.com/wrong-nebula/sculta) 0.5.1, verifies world-space connectivity and lint findings every iteration, polishes geometry and PBR materials in headless Blender, and renders studio 2×2 Cycles sheets — all **100% CPU-only** with live WebSocket streaming in a Three.js dashboard.
+
+![Dashboard 3D preview: orbiting the excavator, opening the cab door, toggling headlights, and moving the boom, arm and bucket](/images/dashboard-demo.gif)
+
+## Architecture: 3 Ways to Power Generation
+
+<Mermaid chart={`flowchart LR
+  subgraph Client["Your Machine / Browser"]
+    UI["/dashboard (Three.js + WS)"]
+    CLI["HTTP API / CLI"]
+  end
+
+  subgraph Server["sculta-gen --serve (Docker or Native)"]
+    Pool["Persistent Job Pool\npaused / queued / auto-pause"]
+    Pipe["CAD Pipeline\nbuild.py → sculta 0.5.1 → lint → Blender → rig.json"]
+    Reg["WorkerRegistry\n/ws/worker + 429 failover"]
+  end
+
+  subgraph Modes["3 Ways to Power Generation"]
+    API["1. Cloud API Keys\nOpenAI · Anthropic · Gemini"]
+    Bridge["2. Local Subscription Bridge\nsculta-gen bridge\ncodex · claude · agent"]
+    Remote["3. Distributed Friends\nsculta-gen connect (wss://ngrok)\nNo Docker / Blender / sculta needed"]
+  end
+
+  UI --> Pool
+  CLI --> Pool
+  Pool --> Pipe
+  Pipe -->|"provider=openai/anthropic/gemini"| API
+  Pipe -->|"provider=openai-compat / cli"| Bridge
+  Pipe -->|"provider=worker"| Reg
+  Remote -.->|"outbound WebSocket\nAuthorization: Bearer"| Reg`} />
+
+## Key Capabilities
+
+- **Editable parametric CAD:** Clean `build.py` scripts via `sculta_dsl`, compiled with `sculta 0.5.1` inside a sandboxed subprocess (`python -I`, zero host secrets).
+- **Self-healing iteration loop:** World-space connectivity analysis (`connectivity.py`) and `sculta lint --scene --json` feed gaps and floating parts back into the next prompt.
+- **Headless Blender PBR & Cycles:** Per-node bevel, smooth normals, PBR polish, and 2×2 studio render sheets.
+- **On-demand CAD & 3D-print exports:** `STL`, `STEP`, `3MF`, `USDZ`, `OBJ`, and 3-view orthographic `SVG` blueprints with bore callouts.
+- **Zero-API-cost subscriptions & distributed workers:** Run locally via `sculta-gen bridge` (`codex`, `claude`, `agent`) or let friends help over `ngrok` with `sculta-gen connect`.
+- **Persistent job pool & auth:** Upload 30+ images as `paused`, survive restarts, auto-pause safely on `429`, and lock down the API with `SCULTA_GEN_AUTH_TOKEN`.
+
+## Where to Go Next
+
+- **[Getting Started](/docs/getting-started)** — 30-second Docker Quickstart, Docker Compose, native install, and output files.
+- **[Subscriptions & connect](/docs/subscriptions-and-connect)** — Local bridge, native `--provider cli`, and friend-assisted distributed workers.
+- **[Job Pool & Dashboard](/docs/job-pool-and-dashboard)** — Persistent `paused` queue, multi-file upload, and Three.js rigging UI.
+- **[Recipes & Q&A](/docs/recipes-and-qa)** — Copy-pasteable configurations from simple single-image runs to multi-friend setups and troubleshooting.
+- **[API & WebSocket Reference](/docs/api-reference)** — REST endpoints, `POST /jobs` fields, `WS /ws`, `WS /ws/worker`, and bridge routes.
+- **[Configuration](/docs/configuration)** — Canonical `SCULTA_GEN_*` environment variables.
+- **[AI Agents](/docs/agents)** — Machine-readable guidance and [`llms.txt`](https://matrunchyk.github.io/sculta-gen/llms.txt).

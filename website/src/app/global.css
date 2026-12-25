@@ -1,0 +1,34 @@
+@import 'tailwindcss';
+@import 'fumadocs-ui/css/ocean.css';
+@import 'fumadocs-ui/css/preset.css';
+
+@source '../node_modules/fumadocs-ui/dist/**/*.js';
+
+:root {
+  --color-fd-background: hsl(0 0% 99%);
+  --color-fd-primary: hsl(221 83% 48%);
+  --color-fd-primary-foreground: hsl(0 0% 100%);
+}
+
+.dark {
+  --color-fd-background: hsl(224 30% 6%);
+  --color-fd-card: hsl(224 25% 9%);
+  --color-fd-secondary: hsl(224 20% 12%);
+  --color-fd-border: hsl(224 18% 18%);
+  --color-fd-primary: hsl(189 94% 55%);
+  --color-fd-primary-foreground: hsl(224 30% 6%);
+}
+
+.hero-grid {
+  background-image:
+    linear-gradient(to right, rgb(148 163 184 / 0.11) 1px, transparent 1px),
+    linear-gradient(to bottom, rgb(148 163 184 / 0.11) 1px, transparent 1px);
+  background-size: 40px 40px;
+}
+
+.dark .hero-grid {
+  background-image:
+    linear-gradient(to right, rgb(148 163 184 / 0.06) 1px, transparent 1px),
+    linear-gradient(to bottom, rgb(148 163 184 / 0.06) 1px, transparent 1px);
+  background-size: 40px 40px;
+}

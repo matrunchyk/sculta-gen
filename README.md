@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="docs/hero.png" alt="sculta-gen: a parametric CAD wireframe of an excavator transitioning into a polished PBR render" width="100%">
+<img src="website/public/images/hero.png" alt="sculta-gen: a parametric CAD wireframe of an excavator transitioning into a polished PBR render" width="100%">
 
 # sculta-gen
 
@@ -8,21 +8,21 @@
 
 Parametric Python CAD → `sculta` 0.5.1 → headless Blender PBR → Three.js `rig.json`. **100% CPU-only.**
 
-[![Docs](https://img.shields.io/badge/Docs-matrunchyk.github.io-009688?logo=materialformkdocs&logoColor=white)](https://matrunchyk.github.io/sculta-gen/)
+[![Docs](https://img.shields.io/badge/Docs-matrunchyk.github.io-0891b2?logo=nextdotjs&logoColor=white)](https://matrunchyk.github.io/sculta-gen/)
 [![Release](https://img.shields.io/github/v/release/matrunchyk/sculta-gen?logo=github)](https://github.com/matrunchyk/sculta-gen/releases)
 [![CI](https://github.com/matrunchyk/sculta-gen/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/matrunchyk/sculta-gen/actions/workflows/ci.yml)
 [![Docker Hub](https://img.shields.io/docker/v/matrunchyk/sculta-gen?label=Docker%20Hub&logo=docker&sort=semver)](https://hub.docker.com/r/matrunchyk/sculta-gen)
 [![Multi-arch](https://img.shields.io/badge/arch-amd64%20%7C%20arm64-2496ED?logo=linux&logoColor=white)](https://hub.docker.com/r/matrunchyk/sculta-gen)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
-[**Read the Docs**](https://matrunchyk.github.io/sculta-gen/) · [Quickstart](#30-second-quickstart) · [Recipes & Q&A](https://matrunchyk.github.io/sculta-gen/recipes-and-qa/) · [API Reference](https://matrunchyk.github.io/sculta-gen/api-reference/) · [`llms.txt`](https://matrunchyk.github.io/sculta-gen/llms.txt)
+[**Read the Docs**](https://matrunchyk.github.io/sculta-gen/) · [Quickstart](#30-second-quickstart) · [Recipes & Q&A](https://matrunchyk.github.io/sculta-gen/docs/recipes-and-qa/) · [API Reference](https://matrunchyk.github.io/sculta-gen/docs/api-reference/) · [`llms.txt`](https://matrunchyk.github.io/sculta-gen/llms.txt)
 
 </div>
 
 ---
 
 <p align="center">
-  <img src="docs/dashboard-demo.gif" alt="Dashboard 3D preview: orbiting the excavator, opening the cab door, toggling headlights, and moving the boom, arm and bucket" width="100%">
+  <img src="website/public/images/dashboard-demo.gif" alt="Dashboard 3D preview: orbiting the excavator, opening the cab door, toggling headlights, and moving the boom, arm and bucket" width="100%">
 </p>
 
 ## Highlights
@@ -49,21 +49,21 @@ Open **[http://localhost:8000/dashboard](http://localhost:8000/dashboard)**, dro
 
 | Mode | Best for | Setup | Guide |
 |---|---|---|---|
-| **Cloud API keys** | Fastest start (`openai`, `anthropic`, `gemini`) | Pass `OPENAI_API_KEY` / `ANTHROPIC_API_KEY` / `GEMINI_API_KEY` | [Getting Started](https://matrunchyk.github.io/sculta-gen/getting-started/) |
-| **Local subscription bridge** | Zero API credits on Docker (`codex`, `claude`, `agent`) | Run `sculta-gen bridge` on host + `SCULTA_GEN_OPENAI_BASE_URL` | [Subscriptions & `connect`](https://matrunchyk.github.io/sculta-gen/subscriptions-and-connect/) |
-| **Distributed `connect`** | Friends helping drain your queue over `ngrok` | Set `SCULTA_GEN_AUTH_TOKEN`; friends run `sculta-gen connect` | [Recipes & Q&A](https://matrunchyk.github.io/sculta-gen/recipes-and-qa/) |
+| **Cloud API keys** | Fastest start (`openai`, `anthropic`, `gemini`) | Pass `OPENAI_API_KEY` / `ANTHROPIC_API_KEY` / `GEMINI_API_KEY` | [Getting Started](https://matrunchyk.github.io/sculta-gen/docs/getting-started/) |
+| **Local subscription bridge** | Zero API credits on Docker (`codex`, `claude`, `agent`) | Run `sculta-gen bridge` on host + `SCULTA_GEN_OPENAI_BASE_URL` | [Subscriptions & `connect`](https://matrunchyk.github.io/sculta-gen/docs/subscriptions-and-connect/) |
+| **Distributed `connect`** | Friends helping drain your queue over `ngrok` | Set `SCULTA_GEN_AUTH_TOKEN`; friends run `sculta-gen connect` | [Recipes & Q&A](https://matrunchyk.github.io/sculta-gen/docs/recipes-and-qa/) |
 
 ## Documentation
 
-Full guides live at **[matrunchyk.github.io/sculta-gen](https://matrunchyk.github.io/sculta-gen/)**:
+Full docs (built with Fumadocs) live at **[matrunchyk.github.io/sculta-gen](https://matrunchyk.github.io/sculta-gen/)**:
 
-- **[Getting Started](https://matrunchyk.github.io/sculta-gen/getting-started/)** — Docker, Docker Compose, native install, first job, and output files.
-- **[Subscriptions & `connect`](https://matrunchyk.github.io/sculta-gen/subscriptions-and-connect/)** — `sculta-gen bridge`, native `--provider cli`, and distributed workers with 429 failover.
-- **[Job Pool & Dashboard](https://matrunchyk.github.io/sculta-gen/job-pool-and-dashboard/)** — Persistent `paused` queue, multi-file upload, restart safety, and Three.js rigging UI.
-- **[Recipes & Q&A](https://matrunchyk.github.io/sculta-gen/recipes-and-qa/)** — Simple to complex configs (multi-friend, multi-provider, Ollama/LM Studio, security, troubleshooting).
-- **[API & WebSocket Reference](https://matrunchyk.github.io/sculta-gen/api-reference/)** — REST endpoints, `POST /jobs` fields, `WS /ws`, `WS /ws/worker`, and bridge routes.
-- **[Configuration](https://matrunchyk.github.io/sculta-gen/configuration/)** — Canonical `SCULTA_GEN_*` environment variables.
-- **[AI Agents & `llms.txt`](https://matrunchyk.github.io/sculta-gen/agents/)** — Machine-readable index ([`llms.txt`](https://matrunchyk.github.io/sculta-gen/llms.txt)), [AGENTS.md](AGENTS.md), and [SKILL.md](SKILL.md).
+- **[Getting Started](https://matrunchyk.github.io/sculta-gen/docs/getting-started/)** — Docker, Docker Compose, native install, first job, and output files.
+- **[Subscriptions & `connect`](https://matrunchyk.github.io/sculta-gen/docs/subscriptions-and-connect/)** — `sculta-gen bridge`, native `--provider cli`, and distributed workers with 429 failover.
+- **[Job Pool & Dashboard](https://matrunchyk.github.io/sculta-gen/docs/job-pool-and-dashboard/)** — Persistent `paused` queue, multi-file upload, restart safety, and Three.js rigging UI.
+- **[Recipes & Q&A](https://matrunchyk.github.io/sculta-gen/docs/recipes-and-qa/)** — Simple to complex configs (multi-friend, multi-provider, Ollama/LM Studio, security, troubleshooting).
+- **[API & WebSocket Reference](https://matrunchyk.github.io/sculta-gen/docs/api-reference/)** — REST endpoints, `POST /jobs` fields, `WS /ws`, `WS /ws/worker`, and bridge routes.
+- **[Configuration](https://matrunchyk.github.io/sculta-gen/docs/configuration/)** — Canonical `SCULTA_GEN_*` environment variables.
+- **[AI Agents & `llms.txt`](https://matrunchyk.github.io/sculta-gen/docs/agents/)** — Machine-readable index ([`llms.txt`](https://matrunchyk.github.io/sculta-gen/llms.txt)), [AGENTS.md](AGENTS.md), and [SKILL.md](SKILL.md).
 
 ## Contributing & License
 
