@@ -1,5 +1,19 @@
 # Release Notes
 
+## v0.8.0 (2026-12-25)
+
+### Features
+
+- upgrade to Sculta v0.5.1 with map_surface, plane extrude2d, per-corner fillet2d, and visual lint profile (d08b12f)
+
+### Fixes
+
+- write job DONE log line before publishing terminal status [skip release] (7605c16)
+
+### Other
+
+- add interactive excavator dashboard demo GIF [skip release] (0c4d7b0)
+
 ## v0.7.0 (2026-12-25)
 
 ### Features
