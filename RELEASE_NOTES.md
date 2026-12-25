@@ -1,5 +1,11 @@
 # Release Notes
 
+## v0.9.0 (2026-12-25)
+
+### Features
+
+- optimize connectivity, trim repair prompts, and publish multi-arch arm64 Docker images (fa9d0da)
+
 ## v0.8.0 (2026-12-25)
 
 ### Features
