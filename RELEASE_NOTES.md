@@ -1,5 +1,11 @@
 # Release Notes
 
+## v0.14.1 (2026-12-26)
+
+### Fixes
+
+- **dashboard:** polish Refine model panel styling and feedback (bc7b459)
+
 ## v0.14.0 (2026-12-26)
 
 ### Features
