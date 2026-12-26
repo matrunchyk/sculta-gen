@@ -1,5 +1,15 @@
 # Release Notes
 
+## v0.15.0 (2026-12-26)
+
+### Features
+
+- add job cancellation API, worker/Blender abort, and dashboard Cancel button (6ea0a15)
+
+### Other
+
+- set OPENAI_API_KEY in paused-job cancel test (0684a84)
+
 ## v0.14.1 (2026-12-26)
 
 ### Fixes
