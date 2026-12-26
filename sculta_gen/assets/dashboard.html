@@ -231,20 +231,74 @@
   .iter-strip button.active { border-color: var(--accent); background: #17233a; }
   .iter-strip button .s { font-size: 11px; color: var(--muted); }
   .iter-view { display: grid; grid-template-columns: 2fr 1fr; gap: 12px; }
-  .refine { margin: 0 0 14px; }
-  .refine h2 { margin: 0 0 4px; font-size: 15px; }
-  .refine textarea { min-height: 72px; }
-  .refine-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 10px; }
+  /* refine panel */
+  .refine { position: relative; margin: 0 0 14px; padding: 16px 18px 14px; overflow: hidden;
+    background: linear-gradient(180deg, #172033 0%, var(--panel) 70%); border-color: #2f3d57;
+    box-shadow: 0 1px 0 rgba(255,255,255,.02) inset, 0 8px 24px rgba(0,0,0,.22); }
+  .refine::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 3px;
+    background: linear-gradient(180deg, var(--accent), #7c6cff); }
+  .refine-head { display: flex; align-items: flex-start; gap: 12px; margin-bottom: 12px; }
+  .refine-icon { flex: 0 0 auto; width: 32px; height: 32px; border-radius: 9px; display: grid; place-items: center;
+    background: rgba(91,157,255,.14); border: 1px solid rgba(91,157,255,.32); color: var(--accent); }
+  .refine-icon svg { width: 17px; height: 17px; }
+  .refine h2 { margin: 0; font-size: 15px; font-weight: 650; letter-spacing: .01em; }
+  .refine-sub { margin-top: 2px; font-size: 12.5px; color: var(--muted); line-height: 1.45; }
+  .refine-field { position: relative; }
+  .refine textarea { display: block; min-height: 84px; max-height: 260px; padding: 10px 12px; line-height: 1.5;
+    background: var(--bg); border: 1px solid var(--border); border-radius: 10px; resize: vertical;
+    transition: border-color .15s ease, box-shadow .15s ease; }
+  .refine textarea::placeholder { color: #6b7589; }
+  .refine textarea:hover { border-color: #3d4a63; }
+  .refine textarea:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px rgba(91,157,255,.22); }
+  .refine-row { display: flex; align-items: center; gap: 10px 12px; flex-wrap: wrap; margin-top: 12px; }
   .refine-row .lbl { font-size: 12px; color: var(--muted); }
-  .seg { display: inline-flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
-  .seg button { border: 0; border-radius: 0; padding: 5px 12px; font-size: 12px; background: var(--panel2); }
-  .seg button + button { border-left: 1px solid var(--border); }
-  .seg button.active { background: #17233a; color: var(--accent); font-weight: 600; }
-  .refine .msg { margin-top: 0; }
-  .reflist { list-style: none; margin: 0 0 12px; padding: 0; display: grid; gap: 6px; }
-  .reflist li { padding: 7px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel2); font-size: 13px; }
-  .reflist li b { color: var(--accent); font-weight: 600; margin-right: 6px; }
-  .reflist li .when { color: var(--muted); font-size: 11.5px; margin-left: 6px; }
+  .seg { display: inline-flex; gap: 2px; padding: 3px; background: var(--bg); border: 1px solid var(--border); border-radius: 999px; }
+  .seg button { min-width: 44px; border: 0; border-radius: 999px; padding: 4px 12px; font-size: 12.5px; font-weight: 600;
+    background: transparent; color: var(--muted); transition: background .15s ease, color .15s ease; }
+  .seg button:hover { color: var(--text); background: var(--panel2); }
+  .seg button:focus-visible { outline: 2px solid rgba(91,157,255,.55); outline-offset: 1px; }
+  .seg button.active { background: #1d2a42; color: #cfe0ff; box-shadow: inset 0 0 0 1px #2f4a78; }
+  .refine-spacer { flex: 1 1 auto; }
+  .refine-hint { font-size: 11.5px; color: var(--muted); display: inline-flex; align-items: center; gap: 4px; }
+  .refine-hint kbd { font: 11px/1 ui-monospace, SFMono-Regular, Menlo, monospace; padding: 3px 5px; border-radius: 5px;
+    border: 1px solid var(--border); border-bottom-width: 2px; background: var(--panel2); color: #c3cad6; }
+  .refine-count { font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums; min-width: 64px; text-align: right; }
+  .refine-count.warn { color: var(--warn); }
+  #refineBtn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-width: 104px; padding: 7px 16px;
+    border-radius: 9px; box-shadow: 0 1px 0 rgba(255,255,255,.08) inset, 0 4px 14px rgba(61,127,224,.28);
+    transition: background .15s ease, box-shadow .15s ease, transform .05s ease; }
+  #refineBtn:hover:not(:disabled) { box-shadow: 0 1px 0 rgba(255,255,255,.1) inset, 0 6px 18px rgba(91,157,255,.36); }
+  #refineBtn:active:not(:disabled) { transform: translateY(1px); }
+  #refineBtn:focus-visible { outline: 2px solid rgba(91,157,255,.6); outline-offset: 2px; }
+  #refineBtn:disabled { opacity: .75; cursor: progress; }
+  #refineBtn .spin { width: 13px; height: 13px; border-radius: 50%; border: 2px solid rgba(255,255,255,.35);
+    border-top-color: #fff; animation: refine-spin .7s linear infinite; }
+  @keyframes refine-spin { to { transform: rotate(360deg); } }
+  .refine-toast { display: flex; align-items: flex-start; gap: 8px; margin-top: 10px; padding: 8px 11px; border-radius: 9px;
+    font-size: 12.5px; line-height: 1.4; border: 1px solid var(--border); background: var(--panel2); }
+  .refine-toast::before { flex: 0 0 auto; font-weight: 700; }
+  .refine-toast.ok { border-color: #245c43; background: #122a20; color: #8fe6bb; }
+  .refine-toast.ok::before { content: "\2713"; }
+  .refine-toast.err { border-color: #5a2a35; background: #3a1a22; color: #ffb3bf; }
+  .refine-toast.err::before { content: "!"; }
+  .reflist { list-style: none; margin: 0 0 14px; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  .reflist .rh { font-size: 11px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); font-weight: 600; margin-right: 4px; }
+  .reflist li { display: inline-flex; align-items: baseline; gap: 6px; max-width: 100%; padding: 4px 10px 4px 5px;
+    border: 1px solid var(--border); border-radius: 999px; background: var(--panel); font-size: 12.5px; line-height: 1.4; }
+  .reflist li .rv { flex: 0 0 auto; padding: 1px 7px; border-radius: 999px; background: #1d2a42; color: #cfe0ff;
+    font-weight: 650; font-size: 11.5px; box-shadow: inset 0 0 0 1px #2f4a78; }
+  .reflist li .rc { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 46ch; color: var(--text); }
+  .reflist li .when { flex: 0 0 auto; color: var(--muted); font-size: 11px; }
+  @media (max-width: 640px) {
+    .refine { padding: 14px 14px 12px; }
+    .refine-row { align-items: stretch; }
+    .refine-spacer { display: none; }
+    .refine-hint { order: 5; flex: 1 1 100%; }
+    .refine-count { order: 4; margin-left: auto; align-self: center; }
+    #refineBtn { order: 6; flex: 1 1 100%; padding: 9px 16px; }
+    .reflist li { border-radius: 12px; align-items: flex-start; }
+    .reflist li .rc { white-space: normal; max-width: none; }
+  }
   @media (max-width: 900px) { .iter-view { grid-template-columns: 1fr; } }
   .iter-toggle { display: flex; gap: 6px; margin-bottom: 8px; }
   .iter-toggle button.active { border-color: var(--accent); }
@@ -363,20 +417,29 @@
       <div class="errbox" id="dError" hidden></div>
 
       <div class="card refine mut" id="refinePanel" hidden>
-        <h2>Refine model</h2>
-        <div class="muted" style="font-size:12.5px">Describe what to change. Finished iterations are restored from checkpoints, and only the new iteration(s) call the model with your comment.</div>
-        <label for="refineComment">Comment</label>
-        <textarea id="refineComment" maxlength="4000" placeholder="e.g. steering wheel must be controllable as a separate named part"></textarea>
-        <div class="refine-row">
-          <span class="lbl">Extra iterations</span>
-          <div class="seg" id="refineIters" role="radiogroup" aria-label="Extra iterations">
-            <button type="button" class="active" data-add="1" role="radio" aria-checked="true">+1</button>
-            <button type="button" data-add="2" role="radio" aria-checked="false">+2</button>
-            <button type="button" data-add="3" role="radio" aria-checked="false">+3</button>
+        <div class="refine-head">
+          <div class="refine-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.9 4.6L18.5 9.5l-4.6 1.9L12 16l-1.9-4.6L5.5 9.5l4.6-1.9z"/><path d="M19 15l.8 2 2 .8-2 .8-.8 2-.8-2-2-.8 2-.8z"/></svg></div>
+          <div>
+            <h2>Refine model</h2>
+            <div class="refine-sub">Describe what to change. Finished iterations are restored from checkpoints, so only the new iteration(s) call the model, guided by your comment.</div>
           </div>
-          <button type="button" class="primary" id="refineBtn">Refine</button>
-          <span class="msg" id="refineMsg"></span>
         </div>
+        <div class="refine-field">
+          <textarea id="refineComment" maxlength="4000" rows="3" aria-label="Refinement comment" placeholder="e.g. steering wheel must be controllable as a separate named part"></textarea>
+        </div>
+        <div class="refine-row">
+          <span class="lbl" id="refineItersLbl">Extra iterations</span>
+          <div class="seg" id="refineIters" role="radiogroup" aria-labelledby="refineItersLbl">
+            <button type="button" class="active" data-add="1" role="radio" aria-checked="true" title="Run 1 extra iteration">+1</button>
+            <button type="button" data-add="2" role="radio" aria-checked="false" title="Run 2 extra iterations">+2</button>
+            <button type="button" data-add="3" role="radio" aria-checked="false" title="Run 3 extra iterations">+3</button>
+          </div>
+          <span class="refine-spacer"></span>
+          <span class="refine-hint"><kbd>&#8984;/Ctrl</kbd>+<kbd>Enter</kbd> to refine</span>
+          <span class="refine-count" id="refineCount">0 / 4000</span>
+          <button type="button" class="primary" id="refineBtn"><span class="bt">Refine</span></button>
+        </div>
+        <div class="refine-toast" id="refineMsg" role="status" aria-live="polite" hidden></div>
       </div>
 
       <ul class="reflist" id="refineHistory" hidden aria-label="Refinement requests"></ul>
@@ -1389,31 +1452,65 @@
     var refs = (j && Array.isArray(j.refinements)) ? j.refinements : [];
     hist.replaceChildren();
     hist.hidden = refs.length === 0;
+    if (refs.length) hist.appendChild(el("li", "rh", "Refinements"));
     refs.forEach(function (r) {
       var li = el("li");
-      var span = r.to_iteration === r.from_iteration + 1 ? "v" + r.to_iteration : "v" + (r.from_iteration + 1) + "–v" + r.to_iteration;
-      li.appendChild(el("b", null, span));
-      li.appendChild(document.createTextNode(r.comment || ""));
+      var span = r.to_iteration === r.from_iteration + 1 ? "v" + r.to_iteration : "v" + (r.from_iteration + 1) + "\u2013v" + r.to_iteration;
+      li.appendChild(el("span", "rv", span));
+      var txt = String(r.comment || "");
+      var rc = el("span", "rc", "\u201c" + txt + "\u201d");
+      li.appendChild(rc);
       if (r.created_at) li.appendChild(el("span", "when", fmtTime(r.created_at)));
+      li.title = span + " \u00b7 " + txt + (r.created_at ? " \u00b7 " + fmtTime(r.created_at) : "");
       hist.appendChild(li);
     });
   }
-  function refineMsg(text, cls) { var m = $("refineMsg"); m.textContent = text; m.className = "msg " + (cls || ""); }
-  document.querySelectorAll("#refineIters button").forEach(function (b) {
-    b.addEventListener("click", function () {
-      refineAdd = parseInt(b.dataset.add, 10) || 1;
-      document.querySelectorAll("#refineIters button").forEach(function (x) {
-        var on = x === b; x.classList.toggle("active", on); x.setAttribute("aria-checked", on ? "true" : "false");
-      });
+  function refineMsg(text, cls) {
+    var m = $("refineMsg");
+    m.textContent = text || "";
+    m.className = "refine-toast" + (cls ? " " + cls : "");
+    m.hidden = !text;
+  }
+  function refineCount() {
+    var n = ($("refineComment").value || "").length, c = $("refineCount");
+    c.textContent = n + " / 4000";
+    c.classList.toggle("warn", n > 3800);
+  }
+  function refineBusyUI(on) {
+    var btn = $("refineBtn");
+    btn.disabled = on;
+    btn.replaceChildren();
+    if (on) btn.appendChild(el("span", "spin"));
+    btn.appendChild(el("span", "bt", on ? "Queueing…" : "Refine"));
+    $("refineComment").readOnly = on;
+  }
+  $("refineComment").addEventListener("input", function () { refineCount(); if (!$("refineMsg").hidden && $("refineMsg").classList.contains("err")) refineMsg("", ""); });
+  $("refineComment").addEventListener("keydown", function (e) {
+    if ((e.metaKey || e.ctrlKey) && e.key === "Enter") { e.preventDefault(); submitRefine(); }
+  });
+  function setRefineAdd(n) {
+    refineAdd = n;
+    document.querySelectorAll("#refineIters button").forEach(function (x) {
+      var on = (parseInt(x.dataset.add, 10) || 1) === n; x.classList.toggle("active", on); x.setAttribute("aria-checked", on ? "true" : "false");
+    });
+  }
+  document.querySelectorAll("#refineIters button").forEach(function (b, i, all) {
+    b.addEventListener("click", function () { setRefineAdd(parseInt(b.dataset.add, 10) || 1); });
+    b.addEventListener("keydown", function (e) {
+      if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
+      e.preventDefault();
+      var next = all[(i + (e.key === "ArrowRight" ? 1 : all.length - 1)) % all.length];
+      setRefineAdd(parseInt(next.dataset.add, 10) || 1); next.focus();
     });
   });
-  $("refineBtn").addEventListener("click", async function () {
+  $("refineBtn").addEventListener("click", function () { submitRefine(); });
+  async function submitRefine() {
     var j = state.detail;
-    if (!j || refineBusy) return;
+    if (!j || refineBusy || !refineEligible(j)) return;
     var comment = ($("refineComment").value || "").trim();
     if (!comment) { refineMsg("Write a comment describing what to change.", "err"); $("refineComment").focus(); return; }
     refineBusy = true;
-    var btn = $("refineBtn"); btn.disabled = true; btn.textContent = "Queueing…";
+    refineBusyUI(true);
     refineMsg("", "");
     try {
       var r = await apiFetch("/jobs/" + encodeURIComponent(j.job_id) + "/refine", {
@@ -1424,19 +1521,22 @@
       try { body = await r.json(); } catch (e) { body = null; }
       if (!r.ok) {
         var det = body && body.detail;
-        refineMsg(typeof det === "string" ? det : "Refine failed (HTTP " + r.status + ")", "err");
+        if (Array.isArray(det)) det = det.map(function (x) { return x.msg || ""; }).filter(Boolean).join("; ");
+        refineMsg(typeof det === "string" && det ? det : "Refine failed (HTTP " + r.status + ")", "err");
         return;
       }
       $("refineComment").value = "";
-      refineMsg("Queued " + refineAdd + " extra iteration" + (refineAdd > 1 ? "s" : "") + ".", "ok");
+      refineCount();
+      refineMsg("Queued " + refineAdd + " extra iteration" + (refineAdd > 1 ? "s" : "") + ". Progress appears live below.", "ok");
       if (body && body.job_id) { onJobUpdate(body); await loadLog(body.job_id, body); }
       loadQueue();
     } catch (e) {
       refineMsg("Refine failed: " + (e && e.message ? e.message : e), "err");
     } finally {
-      refineBusy = false; btn.disabled = false; btn.textContent = "Refine";
+      refineBusy = false;
+      refineBusyUI(false);
     }
-  });
+  }
 
   function metric(k, v) { var m = el("div", "metric"); m.appendChild(el("div", "k", k)); m.appendChild(el("div", "v", v)); return m; }
 
