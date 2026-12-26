@@ -92,7 +92,8 @@ def _blocking_generate(started: threading.Event, stage: str = "generating"):
 
 
 # ------------------------------------------------------------------ queued / paused
-def test_cancel_paused_job(tmp_path):
+def test_cancel_paused_job(tmp_path, monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "k")
     jobs = tmp_path / "jobs"
     with TestClient(create_app(str(jobs))) as c:
         jid = _submit(c, paused=True)
