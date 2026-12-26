@@ -25,14 +25,25 @@ Parametric Python CAD → `sculta` 0.5.1 → headless Blender PBR → Three.js `
   <img src="website/public/images/dashboard-demo.gif" alt="Dashboard 3D preview: orbiting the excavator, opening the cab door, toggling headlights, and moving the boom, arm and bucket" width="100%">
 </p>
 
+### 3D Inspector: pick a part, fix that part
+
+<p align="center">
+  <img src="website/public/images/inspector-demo.gif" alt="3D Inspector: hovering a part shows its name, clicking cab_roof selects it and fills the details card, Solo isolates it, a second part is pinned, and a comment is ready for Send to Refine" width="100%">
+</p>
+
+The **Inspector** tab works like the element picker in browser DevTools, but for 3D. Hover to see a part's name, click to select it, hide outer shells or **Solo** a part to reach inner layers, then describe the fix and hit **Send to Refine**. The refinement request carries each selected part's exact node name, material, size, and center, so the model fixes *that* layer instead of guessing.
+
 ## Highlights
 
+- **DevTools-style 3D Inspector:** Click any part in the Three.js view or the scene tree, inspect its material, size, and position, isolate layers with hide/Solo, and send one or more selected parts straight to **Refine**.
+- **Iterative Refine with comments:** Not happy with a result? Write what to change in plain language (e.g. `steering wheel must be controllable as a separate named part`) and add 1–3 iterations. Finished iterations are restored from checkpoints, so only the new ones run.
 - **Editable parametric CAD:** Generates clean `build.py` scripts compiled with [sculta](https://github.com/wrong-nebula/sculta) 0.5.1 inside a sandboxed subprocess (`python -I`, zero host secrets).
 - **Self-healing iteration loop:** Runs world-space connectivity analysis and `sculta lint --scene --json` every pass, feeding gaps and floating parts back into the prompt.
 - **Headless Blender PBR & Cycles:** Per-node bevel, smooth normals, PBR polish, and 2×2 studio render sheets (`STL`, `STEP`, `3MF`, `USDZ`, `OBJ`, and `SVG` blueprints on demand).
 - **Three.js rigging & dashboard:** Preserves pivots, hinges, slide/spin axes, emissive lights, and recolorable `paint_*` materials with live WebSocket streaming (no polling).
-- **Zero-API-cost subscriptions & distributed workers:** Run locally via `sculta-gen bridge` (`codex`, `claude`, `agent`) or invite friends with one command (`sculta-gen connect`) over `ngrok`.
-- **Persistent `paused` job pool:** Batch-upload 30+ images, survive container restarts, and auto-pause on `429` with per-worker cooldown isolation and optional `SCULTA_GEN_AUTH_TOKEN`.
+- **Zero-API-cost subscriptions:** Use your `codex`, `claude`, or `agent` CLI subscription through `sculta-gen bridge` (Docker) or `--provider cli` (native) instead of pay-per-token API keys.
+- **Friends help over one tunnel:** `sculta-gen connect` turns friends' subscriptions into distributed workers over `ngrok`. Give each friend a scoped, revocable `sg_*` worker token, and worker/Blender pipelining keeps remote workers busy while jobs render.
+- **Persistent job pool with live cancel:** Batch-upload 30+ images as `paused`, survive container restarts, auto-pause on `429`, resume from checkpoints, and cancel queued or running jobs from the dashboard or API.
 
 ## 30-second Quickstart
 
@@ -59,7 +70,7 @@ Full docs (built with Fumadocs) live at **[matrunchyk.github.io/sculta-gen](http
 
 - **[Getting Started](https://matrunchyk.github.io/sculta-gen/docs/getting-started/)** — Docker, Docker Compose, native install, first job, and output files.
 - **[Subscriptions & `connect`](https://matrunchyk.github.io/sculta-gen/docs/subscriptions-and-connect/)** — `sculta-gen bridge`, native `--provider cli`, and distributed workers with 429 failover.
-- **[Job Pool & Dashboard](https://matrunchyk.github.io/sculta-gen/docs/job-pool-and-dashboard/)** — Persistent `paused` queue, multi-file upload, restart safety, and Three.js rigging UI.
+- **[Job Pool & Dashboard](https://matrunchyk.github.io/sculta-gen/docs/job-pool-and-dashboard/)** — Persistent `paused` queue, multi-file upload, restart safety, Three.js rigging UI, 3D Inspector, Refine, and Cancel.
 - **[Recipes & Q&A](https://matrunchyk.github.io/sculta-gen/docs/recipes-and-qa/)** — Simple to complex configs (multi-friend, multi-provider, Ollama/LM Studio, security, troubleshooting).
 - **[API & WebSocket Reference](https://matrunchyk.github.io/sculta-gen/docs/api-reference/)** — REST endpoints, `POST /jobs` fields, `WS /ws`, `WS /ws/worker`, and bridge routes.
 - **[Configuration](https://matrunchyk.github.io/sculta-gen/docs/configuration/)** — Canonical `SCULTA_GEN_*` environment variables.

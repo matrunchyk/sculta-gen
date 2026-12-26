@@ -63,7 +63,7 @@ export default function HomePage() {
         <div className="relative mx-auto flex max-w-6xl flex-col items-center px-6 pt-16 pb-14 text-center md:pt-24 md:pb-20">
           <div className="mb-6 inline-flex flex-wrap items-center justify-center gap-2 rounded-full border border-fd-border bg-fd-card/80 px-3.5 py-1.5 text-xs font-medium text-fd-muted-foreground shadow-sm backdrop-blur">
             <span className="inline-flex h-2 w-2 rounded-full bg-fd-primary" />
-            <span className="text-fd-foreground">v0.11.1</span>
+            <span className="text-fd-foreground">v0.16.0</span>
             <span>·</span>
             <span>sculta 0.5.1 + Blender PBR</span>
             <span>·</span>

@@ -9,6 +9,12 @@ description: Turn one reference image into a game-ready, rigged 3D .glb with par
 
 ![Dashboard 3D preview: orbiting the excavator, opening the cab door, toggling headlights, and moving the boom, arm and bucket](/images/dashboard-demo.gif)
 
+## 3D Inspector: Pick a Part, Fix That Part
+
+![3D Inspector: hovering a part shows its name, clicking cab_roof selects it and fills the details card, Solo isolates it, a second part is pinned, and a comment is ready for Send to Refine](/images/inspector-demo.gif)
+
+The **Inspector** tab on every job page is a DevTools-style element picker for 3D. Hover to see a part's name, click to select it and read its material, size, and center, hide outer shells or **Solo** a part to reach inner layers, then describe the fix and click **Send to Refine**. Each selected part's exact node name, material, size, and center go into the refinement request, so the next iteration changes that layer instead of guessing. See [Job Pool & Dashboard](/docs/job-pool-and-dashboard#3d-inspector).
+
 ## Architecture: 3 Ways to Power Generation
 
 <Mermaid chart={`flowchart LR
@@ -39,18 +45,21 @@ description: Turn one reference image into a game-ready, rigged 3D .glb with par
 
 ## Key Capabilities
 
+- **DevTools-style 3D Inspector:** Click parts in the viewport or scene tree, inspect materials and dimensions, isolate layers, and send selected parts to **Refine**.
+- **Iterative Refine with comments:** Ask for changes in plain language and add 1–3 iterations; finished iterations are restored from checkpoints, so only the new ones call the model.
 - **Editable parametric CAD:** Clean `build.py` scripts via `sculta_dsl`, compiled with `sculta 0.5.1` inside a sandboxed subprocess (`python -I`, zero host secrets).
-- **Self-healing iteration loop:** World-space connectivity analysis (`connectivity.py`) and `sculta lint --scene --json` feed gaps and floating parts back into the next prompt.
+- **Self-healing iteration loop:** World-space connectivity analysis and `sculta lint --scene --json` feed gaps and floating parts back into the next prompt.
 - **Headless Blender PBR & Cycles:** Per-node bevel, smooth normals, PBR polish, and 2×2 studio render sheets.
 - **On-demand CAD & 3D-print exports:** `STL`, `STEP`, `3MF`, `USDZ`, `OBJ`, and 3-view orthographic `SVG` blueprints with bore callouts.
-- **Zero-API-cost subscriptions & distributed workers:** Run locally via `sculta-gen bridge` (`codex`, `claude`, `agent`) or let friends help over `ngrok` with `sculta-gen connect`.
-- **Persistent job pool & auth:** Upload 30+ images as `paused`, survive restarts, auto-pause safely on `429`, and lock down the API with `SCULTA_GEN_AUTH_TOKEN`.
+- **Zero-API-cost subscriptions:** Run on your `codex`, `claude`, or `agent` CLI subscription via `sculta-gen bridge` or native `--provider cli`.
+- **Friend-assisted distributed workers:** Friends join with one `sculta-gen connect` command over `ngrok`, using scoped, revocable `sg_*` worker tokens; worker/Blender pipelining keeps them busy while jobs render.
+- **Persistent job pool with live cancel:** Upload 30+ images as `paused`, survive restarts, auto-pause on `429`, resume from checkpoints, and cancel queued or running jobs.
 
 ## Where to Go Next
 
 - **[Getting Started](/docs/getting-started)** — 30-second Docker Quickstart, Docker Compose, native install, and output files.
 - **[Subscriptions & connect](/docs/subscriptions-and-connect)** — Local bridge, native `--provider cli`, and friend-assisted distributed workers.
-- **[Job Pool & Dashboard](/docs/job-pool-and-dashboard)** — Persistent `paused` queue, multi-file upload, and Three.js rigging UI.
+- **[Job Pool & Dashboard](/docs/job-pool-and-dashboard)** — Persistent `paused` queue, multi-file upload, Three.js rigging UI, 3D Inspector, Refine, and Cancel.
 - **[Recipes & Q&A](/docs/recipes-and-qa)** — Copy-pasteable configurations from simple single-image runs to multi-friend setups and troubleshooting.
 - **[API & WebSocket Reference](/docs/api-reference)** — REST endpoints, `POST /jobs` fields, `WS /ws`, `WS /ws/worker`, and bridge routes.
 - **[Configuration](/docs/configuration)** — Canonical `SCULTA_GEN_*` environment variables.

@@ -1,6 +1,6 @@
 ---
 title: Job Pool & Dashboard
-description: Persistent paused/queued pool, multi-file upload, container restart survival, auto-pause on 429, and the live Three.js rigging dashboard.
+description: Persistent paused/queued pool, multi-file upload, restart survival, auto-pause on 429, the Three.js rigging dashboard, the DevTools-style 3D Inspector, Refine, and Cancel.
 ---
 
 Enable the built-in Three.js dashboard with `--dashboard` or `SCULTA_GEN_DASHBOARD=1`. All live updates flow over a single WebSocket (`WS /ws`) — **zero HTTP polling**.
@@ -47,7 +47,6 @@ You do not need an external batch script to process dozens of images. Upload the
 
 - After every iteration compiles and renders, and again after its Blender post-process, the pipeline writes `out/iterations/checkpoint.json` atomically, together with the LLM call and token usage recorded so far.
 - When a paused, failed, or interrupted job runs again in the same job folder, every iteration that already finished is restored from disk and logged as `iter N: restored from checkpoint (skipping LLM call)`, so the LLM is only called for the remaining iterations. If the job stopped during Blender, the compiled model is reused and only the Blender post-process runs.
-- Job folders written by v0.12.3 and earlier have no `checkpoint.json`; they are picked up from the existing `vN.sculta`, `vN.glb`, and `vN_sheet.png` files instead.
 - Resuming or restarting a job clears a stale `error` (for example `interrupted by server restart`), so a running or completed job never shows an old failure.
 
 ### Worker / Blender pipelining
@@ -75,17 +74,24 @@ With `SCULTA_GEN_AUTO_PAUSE_ON_RATE_LIMIT=true` (the **default**):
 
 - **Input vs Render**: side-by-side comparison of the normalized reference photo and the studio 2×2 Cycles render sheet.
 - **3D Preview** (Three.js): orbit camera, wireframe toggle, reflective matte studio floor, and interactive **Rig Controls** (open hinged doors, swing booms/arms/buckets, spin wheels, toggle emissive headlights/beacons, recolor `paint_*` materials).
-- **Inspector** (DevTools-style 3D element inspector): a split view with its own Three.js viewport on the left and an inspector sidebar on the right.
-  - **Inspect mode** is on by default, like the element picker in Chrome DevTools. Hovering a part highlights it and shows a tooltip with its node name and material; clicking selects it, outlines it in the viewport, and reveals it in the scene tree. Clicking a row in the tree selects the same part in the viewport (two-way sync). Dragging still orbits the camera, and turning **Inspect** off leaves plain orbit/zoom/pan. `Esc` clears the selection.
-  - **Scene tree**: the GLB node hierarchy with expand/collapse chevrons, a **Filter parts…** search, a per-node eye toggle to hide outer shells and reach inner layers, **Solo** to show only the selected part, and **Show all** to restore everything.
-  - **Final / Raw**: when the job has `model_raw.glb` (Blender post-processing was applied), switch between the final `model.glb` and the raw export straight from sculta, whose node names match the `.sculta` part names exactly.
-  - **Selected element**: node name and mesh name (click to copy), material name, base color swatch and hex, roughness, metalness, world-space bounding-box size (`W × H × D`) and center (`(x, y, z)`) in glTF Y-up units, triangle and vertex counts, and visibility.
-  - **Refine selected parts**: pin one or more parts as removable chips (the current selection is always included), describe what to fix, then click **Send to Refine** to queue a refinement whose comment carries each targeted part's exact name, material, size, and center plus your comment, or **Fill Refine box** to put that structured context into the **Refine model** box above and edit it first. The section follows the same rules as the **Refine model** panel: it appears only when the job can be refined and is hidden for read-only `viewer` tokens. The combined text must stay within the 4000-character refinement limit.
+- **Inspector**: DevTools-style 3D element inspector with a scene tree, layer isolation, and part-targeted Refine. See [3D Inspector](#3d-inspector).
 - **Iterations**: browse every `v1`, `v2`, `v3` sheet, hero render, repair count, and eval JSON.
 - **Downloads & Exports**: `model.glb`, `model_raw.glb`, `rig.json`, `build.py`, `model.sculta`, `STL`, `STEP`, `3MF`, `USDZ`, `OBJ`, and 3-view orthographic `SVG` blueprint.
 - **Live Log Tail**: real-time streaming of LLM chunks, connectivity reports, lint findings, and Blender progress.
 - **Cancel**: on a `running`, `queued`, or `paused` job, a subtle **Cancel** button with an inline **Confirm cancel** / **Keep** confirmation (see [Canceling a job](#canceling-a-job)).
 - **Refine model**: on a `completed` job (or a `failed` / `paused` / `canceled` job with at least one finished iteration), tokens with the `submit` or `admin` scope see a **Refine model** panel. Write a comment (for example `steering wheel must be controllable as a separate named part`), choose **+1**, **+2**, or **+3** iterations, and click **Refine**. The job goes back to `queued`, finished iterations are restored from checkpoints, and only the new iteration(s) run with your comment. Saved refinement comments are listed above the view tabs with the iteration range they apply to. Viewer tokens do not see the panel.
+
+## 3D Inspector
+
+The **Inspector** tab on `/dashboard/jobs/{id}` lets you inspect a finished model the way browser DevTools inspect a page, then ask for a fix on exactly the parts you picked.
+
+![3D Inspector: hovering a part shows its name, clicking cab_roof selects it and fills the details card, Solo isolates it, a second part is pinned, and a comment is ready for Send to Refine](/images/inspector-demo.gif)
+
+- **Inspect mode** is on by default. Hovering a part highlights it and shows a tooltip with its node name and material; clicking selects it, outlines it in the viewport, and reveals it in the scene tree. Clicking a tree row selects the same part in the viewport. Dragging still orbits the camera, and `Esc` clears the selection.
+- **Scene tree**: the GLB node hierarchy with a **Filter parts…** search, a per-node eye toggle to hide outer shells and reach inner layers, **Solo** to show only the selected part, and **Show all**.
+- **Final / Raw**: when the job has `model_raw.glb`, switch to the raw sculta export, whose node names match the `.sculta` part names exactly.
+- **Selected element**: node and mesh name (click to copy), material, base color, roughness, metalness, size (`W × H × D`), center (`(x, y, z)`), and triangle and vertex counts.
+- **Refine selected parts**: pin one or more parts, describe the fix, and click **Send to Refine**. The refinement comment includes each part's exact name, material, size, and center plus your text. **Fill Refine box** puts the same context into the **Refine model** panel so you can edit it first. Hidden for read-only `viewer` tokens.
 
 ![Headless Blender Cycles 2×2 studio render sheet](/images/cycles-render.png)
 

@@ -19,7 +19,7 @@ Docker containers cannot read your macOS Keychain or host OAuth session — and 
 
 ```bash
 # 1) On your host (macOS / Linux) with codex, claude, or agent already logged in
-pip install git+https://github.com/matrunchyk/sculta-gen.git@v0.11.1
+pip install git+https://github.com/matrunchyk/sculta-gen.git@v0.16.0
 sculta-gen bridge --host 127.0.0.1 --port 8765 --default-backend codex
 
 # 2) Run the Docker container without API keys
@@ -110,7 +110,7 @@ All CAD compilation, lint checks, Blender rendering, and output storage stay **o
     **Friend setup (no Docker, no Blender, no `sculta`):**
 
     ```bash
-    pip install git+https://github.com/matrunchyk/sculta-gen.git@v0.11.1
+    pip install git+https://github.com/matrunchyk/sculta-gen.git@v0.16.0
 
     sculta-gen connect \
       --server https://<your-tunnel-url> \

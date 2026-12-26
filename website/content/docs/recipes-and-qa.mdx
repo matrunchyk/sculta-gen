@@ -51,7 +51,7 @@ Practical, copy-pasteable setups ranging from a single quick render to a multi-f
     <Tabs items={['Terminal 1 (Host Bridge)', 'Terminal 2 (Docker Server)']}>
       <Tab value="Terminal 1 (Host Bridge)">
         ```bash
-        pip install git+https://github.com/matrunchyk/sculta-gen.git@v0.11.1
+        pip install git+https://github.com/matrunchyk/sculta-gen.git@v0.16.0
         sculta-gen bridge --host 127.0.0.1 --port 8765 --default-backend codex
         ```
       </Tab>
@@ -167,7 +167,7 @@ Practical, copy-pasteable setups ranging from a single quick render to a multi-f
 
     ```bash
     # Friend 1
-    pip install git+https://github.com/matrunchyk/sculta-gen.git@v0.11.1
+    pip install git+https://github.com/matrunchyk/sculta-gen.git@v0.16.0
     sculta-gen connect --server https://<your-ngrok> --token <tok> --backend codex --name bob-codex
 
     # Friend 2
@@ -296,12 +296,8 @@ Practical, copy-pasteable setups ranging from a single quick render to a multi-f
     To point at a specific layer or part, open the **Inspector** tab on the same page, click the part in the 3D view (or in the scene tree), describe the fix under **Refine selected parts**, and click **Send to Refine**. The refinement comment then includes the part's exact GLB node name, material, size, and center, so the model does not have to guess which part you mean. **Fill Refine box** puts the same context into the **Refine model** panel if you want to edit it first.
   </Accordion>
 
-  <Accordion title="Why does a finished job still show 'interrupted by server restart'?">
-    In versions before v0.14.0, resuming a job that had been marked failed after a server restart did not clear the old `error` field. Since v0.14.0 the error is cleared when a job is resumed, started, or refined, and when it completes.
-  </Accordion>
-
   <Accordion title="Why do remote workers sit idle while a job is in Blender?">
-    Before v0.14.0 a running `provider=worker` job held its dispatcher slot for its whole lifetime, including local Blender post-processing. Since v0.14.0 jobs in local stages do not count against remote capacity, so the next queued worker job starts and uses the free worker. See **Worker / Blender pipelining** in the Job Pool & Dashboard docs.
+    They should not: a `provider=worker` job uses a remote worker only while the LLM is generating. While it runs local stages (`build.py`, `sculta`, rendering, Blender), the dispatcher starts the next queued worker job on the free worker. See **Worker / Blender pipelining** in the Job Pool & Dashboard docs.
   </Accordion>
 
   <Accordion title="Headless Blender is using too much RAM or timing out on complex meshes">

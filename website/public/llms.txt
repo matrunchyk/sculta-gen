@@ -1,20 +1,33 @@
 # sculta-gen
 
-> Image-to-3D GLB generator using parametric Python CAD (sculta 0.5.1), headless Blender PBR & Cycles renders, Three.js rigging (rig.json), zero-API-cost CLI subscription bridges (codex, claude, agent), and distributed WebSocket pull workers (sculta-gen connect). 100% CPU-only.
+> Image-to-3D GLB generator using parametric Python CAD (sculta 0.5.1), headless Blender PBR & Cycles renders, Three.js rigging (rig.json), a DevTools-style 3D Inspector with part-targeted Refine, zero-API-cost CLI subscription bridges (codex, claude, agent), and distributed WebSocket pull workers (sculta-gen connect). 100% CPU-only.
 
 Canonical docs: https://matrunchyk.github.io/sculta-gen/
 Repository: https://github.com/matrunchyk/sculta-gen
 Docker Hub: https://hub.docker.com/r/matrunchyk/sculta-gen
-Latest release: v0.11.1
+Latest release: v0.16.0
+
+## Key Features
+
+- **3D Inspector (DevTools-style):** On `/dashboard/jobs/{id}`, hover a part to see its node name and material, click to select it, hide outer shells or **Solo** a part to reach inner layers, and switch **Final / Raw** (`model.glb` / `model_raw.glb`). The details card shows node and mesh name, material, base color, roughness, metalness, size (W × H × D), center (x, y, z), and triangle/vertex counts.
+- **Part-targeted Refine:** Pin one or more inspected parts and click **Send to Refine** (or **Fill Refine box**). The refinement comment carries each part's exact GLB node name, material, size, and center plus the user's comment.
+- **Iterative Refine:** `POST /jobs/{id}/refine` with `{"comment": "...", "add_iters": 1}` (1–3) on a `completed` job, or a `failed` / `paused` / `canceled` job with at least one finished iteration. Finished iterations are restored from checkpoints, so only the new iterations call the model. Also available as the **Refine model** panel in the dashboard.
+- **Checkpoints and resume:** Every finished iteration is checkpointed in `out/iterations/checkpoint.json`. Paused, failed, interrupted, or canceled jobs resume without repeating finished LLM calls.
+- **Live job cancellation:** `POST /jobs/{id}/cancel` or the dashboard **Cancel** button cancels `queued`, `paused`, or `running` jobs. Running work is aborted (remote worker CLI subprocess, API stream, Blender, `build.py`, or `sculta`), and the job ends as `canceled`, not `failed`.
+- **Zero-API-cost CLI subscriptions:** `sculta-gen bridge` exposes logged-in `codex`, `claude`, or `agent` CLIs to Docker as an OpenAI-compatible endpoint; native runs can use `--provider cli`.
+- **Friend-assisted distributed workers:** `sculta-gen connect --server <tunnel-url> --token <worker-token>` joins a server over `ngrok`, Cloudflare Tunnel, or Tailscale with one outbound WebSocket. Least-loaded routing, per-worker 429 cooldown isolation, and failover. Friends need no Docker, Blender, or `sculta`.
+- **Worker / Blender pipelining:** A `provider=worker` job holds a remote worker only during LLM generation; while it runs local stages the next queued worker job starts on the free worker. `provider=worker` concurrency follows live remote worker capacity.
+- **Scoped, revocable tokens:** `SCULTA_GEN_AUTH_TOKEN` is the root admin token. Create named `sg_*` tokens with `worker`, `viewer`, `submit`, or `admin` scopes from the dashboard **Tokens** panel or `POST /tokens`; revoking a token disconnects its live workers.
+- **Persistent job pool:** Batch-upload images as `paused`, survive container restarts, and auto-pause on `429` instead of failing the queue.
 
 ## Documentation
 
-- [Overview & Architecture](https://matrunchyk.github.io/sculta-gen/docs/): Overview, 3-mode Mermaid architecture diagram, and demo media.
+- [Overview & Architecture](https://matrunchyk.github.io/sculta-gen/docs/): Overview, 3-mode Mermaid architecture diagram, dashboard demo, and 3D Inspector demo.
 - [Getting Started](https://matrunchyk.github.io/sculta-gen/docs/getting-started/): 30-second Docker Quickstart, Docker Compose, native install, first generation, and output files.
-- [Subscriptions & connect](https://matrunchyk.github.io/sculta-gen/docs/subscriptions-and-connect/): Local host bridge (`sculta-gen bridge`), native `--provider cli`, and friend-assisted distributed workers (`sculta-gen connect`) with least-loaded routing and per-worker 429 cooldown isolation.
-- [Job Pool & Dashboard](https://matrunchyk.github.io/sculta-gen/docs/job-pool-and-dashboard/): Persistent `paused`/`queued` pool, multi-file upload, restart survival, auto-pause on 429, and Three.js dashboard.
-- [Recipes & Q&A](https://matrunchyk.github.io/sculta-gen/docs/recipes-and-qa/): Simple to complex configs (single API key, Mac M4 bridge, 30+ batch pool, 1 friend with codex+claude as separate processes, multiple friends over ngrok, Ollama/LM Studio, security, troubleshooting).
-- [API & WebSocket Reference](https://matrunchyk.github.io/sculta-gen/docs/api-reference/): Complete HTTP API, `POST /jobs` multipart fields, `WS /ws`, `WS /ws/worker`, and bridge `/v1/chat/completions`.
+- [Subscriptions & connect](https://matrunchyk.github.io/sculta-gen/docs/subscriptions-and-connect/): Local host bridge (`sculta-gen bridge`), native `--provider cli`, friend-assisted distributed workers (`sculta-gen connect`) with least-loaded routing and per-worker 429 cooldown isolation, and scoped tokens for friends.
+- [Job Pool & Dashboard](https://matrunchyk.github.io/sculta-gen/docs/job-pool-and-dashboard/): Persistent `paused`/`queued` pool, multi-file upload, restart survival, checkpoints, worker/Blender pipelining, auto-pause on 429, cancellation, Three.js dashboard, 3D Inspector, and Refine.
+- [Recipes & Q&A](https://matrunchyk.github.io/sculta-gen/docs/recipes-and-qa/): Simple to complex configs (single API key, Mac bridge, 30+ batch pool, one friend with codex+claude as separate processes, multiple friends over ngrok, Ollama/LM Studio, scoped tokens, cancel, Refine and Inspector, security, troubleshooting).
+- [API & WebSocket Reference](https://matrunchyk.github.io/sculta-gen/docs/api-reference/): Complete HTTP API, `POST /jobs` multipart fields, `POST /jobs/{id}/refine`, `POST /jobs/{id}/cancel`, scoped `/tokens`, `WS /ws`, `WS /ws/worker`, and bridge `/v1/chat/completions`.
 - [Configuration](https://matrunchyk.github.io/sculta-gen/docs/configuration/): Canonical `SCULTA_GEN_*` environment variables, upstream `SCULTA_BIN`/`SCULTA_REPO`/`SCULTA_REF`, and standard provider variables.
 - [AI Agents](https://matrunchyk.github.io/sculta-gen/docs/agents/): Machine-readable guidance and invariants.
 
@@ -23,11 +36,13 @@ Latest release: v0.11.1
 - [AGENTS.md](https://github.com/matrunchyk/sculta-gen/blob/main/AGENTS.md): Architecture, invariants, and release workflow.
 - [SKILL.md](https://github.com/matrunchyk/sculta-gen/blob/main/SKILL.md): Operational playbook for agents driving sculta-gen.
 - [CONTRIBUTING.md](https://github.com/matrunchyk/sculta-gen/blob/main/CONTRIBUTING.md): Development setup and codebase map.
+- [RELEASE_NOTES.md](https://github.com/matrunchyk/sculta-gen/blob/main/RELEASE_NOTES.md): Per-release changelog.
 
 ## Quick Facts
 
 - Providers: `openai`, `anthropic`, `gemini`, `openai-compat`, `cli`, `worker`.
 - CLI backends: `codex`, `claude` (`claude-code`), `agent` (`cursor-agent`, `grok`).
 - Env prefix: `SCULTA_GEN_*` only (no legacy `SCULTA_*` aliases; `SCULTA_BIN`, `SCULTA_REPO`, `SCULTA_REF` belong to upstream `sculta`).
-- Auth: `SCULTA_GEN_AUTH_TOKEN` protects `/jobs*`, `/queue*`, `/workers*`, `WS /ws`, `WS /ws/worker` via `Authorization: Bearer`, `X-API-Key`, or `?token=`. `GET /health` and `GET /dashboard*` HTML remain public without exposing secrets; with auth enabled, unauthenticated `GET /health` returns only `{"status": "ok"}`, `/docs`/`/redoc`/`/openapi.json` are disabled (unless `SCULTA_GEN_ENABLE_DOCS=1`), and `GET /` is a plain-text 404.
+- Auth: `SCULTA_GEN_AUTH_TOKEN` protects `/jobs*`, `/queue*`, `/workers*`, `/tokens*`, `WS /ws`, `WS /ws/worker` via `Authorization: Bearer`, `X-API-Key`, or `?token=`. `GET /health` and `GET /dashboard*` HTML remain public without exposing secrets; with auth enabled, unauthenticated `GET /health` returns only `{"status": "ok"}`, `/docs`/`/redoc`/`/openapi.json` are disabled (unless `SCULTA_GEN_ENABLE_DOCS=1`), and `GET /` is a plain-text 404.
+- Job statuses: `paused`, `queued`, `running`, `completed`, `failed`, `canceled`.
 - Outputs: `model.glb`, `model_raw.glb`, `rig.json`, `build.py`, `model.sculta`, `preview_sheet.png`, `metrics.json`, `lint.json`, plus cached exports `stl`, `step`, `3mf`, `usdz`, `obj`, and `blueprint.svg`.
