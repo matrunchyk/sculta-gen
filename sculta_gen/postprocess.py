@@ -15,6 +15,7 @@ from importlib import resources
 from PIL import Image, ImageDraw
 
 from .env import env_get
+from .providers.base import JobCanceledError
 
 DEFAULT_TIMEOUT_S = float(env_get("SCULTA_GEN_BLENDER_TIMEOUT", default="120"))
 DEFAULT_SAMPLES = 16
@@ -62,23 +63,42 @@ def _semaphore() -> threading.BoundedSemaphore:
 class blender_slot:
     """Context manager limiting concurrent Blender processes; logs when a job has to wait."""
 
-    def __init__(self, log=None):
+    def __init__(self, log=None, cancel_event=None):
         self.log = log or (lambda s: None)
         self.waited_s = 0.0
         self.sem = None
+        self.acquired = False
+        self.cancel_event = cancel_event
+
+    def _canceled(self) -> bool:
+        return self.cancel_event is not None and self.cancel_event.is_set()
 
     def __enter__(self):
         self.sem = _semaphore()
+        if self._canceled():
+            raise JobCanceledError("job canceled")
         if not self.sem.acquire(blocking=False):
             self.log(f"Blender: waiting for a free Blender slot (SCULTA_GEN_BLENDER_CONCURRENCY={blender_concurrency()})...")
             t = time.time()
-            self.sem.acquire()
+            if self.cancel_event is None:
+                self.sem.acquire()
+            else:
+                while not self.sem.acquire(timeout=0.1):
+                    if self._canceled():
+                        raise JobCanceledError("job canceled")
             self.waited_s = round(time.time() - t, 2)
             self.log(f"Blender: slot acquired after waiting {self.waited_s}s")
+        self.acquired = True
+        if self._canceled():
+            self.sem.release()
+            self.acquired = False
+            raise JobCanceledError("job canceled")
         return self
 
     def __exit__(self, *exc):
-        self.sem.release()
+        if self.acquired and self.sem is not None:
+            self.sem.release()
+            self.acquired = False
         return False
 
 
@@ -203,10 +223,31 @@ def stitch_tiles(tiles: list[dict], out_png: str) -> bool:
     return True
 
 
+def _stop_process(p: subprocess.Popen) -> None:
+    """Terminate a subprocess (and its process group), escalating to SIGKILL."""
+    try:
+        os.killpg(p.pid, signal.SIGTERM)
+    except Exception:  # noqa: BLE001
+        try:
+            p.terminate()
+        except Exception:  # noqa: BLE001
+            pass
+    try:
+        p.wait(timeout=3)
+    except Exception:  # noqa: BLE001
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except Exception:  # noqa: BLE001
+            try:
+                p.kill()
+            except Exception:  # noqa: BLE001
+                pass
+
+
 def run_blender_post(input_glb: str, output_glb: str, render_png: str | None = None,
                      blender_bin: str | None = None, timeout: float = DEFAULT_TIMEOUT_S,
-                     samples: int = DEFAULT_SAMPLES, log=None) -> dict:
-    """Run one headless Blender pass. Never raises: returns stats with ok=False on any failure."""
+                     samples: int = DEFAULT_SAMPLES, log=None, cancel_event=None) -> dict:
+    """Run one headless Blender pass. Never raises, except JobCanceledError when *cancel_event* is set."""
     log = log or (lambda s: None)
     stats: dict = {"ok": False, "rendered": False}
     binary = resolve_blender(blender_bin)
@@ -234,14 +275,29 @@ def run_blender_post(input_glb: str, output_glb: str, render_png: str | None = N
         threads = blender_threads()
         if threads:
             cmd += ["--threads", str(threads)]
-        slot = blender_slot(log)
+        slot = blender_slot(log, cancel_event)
         slot.__enter__()
         t0 = time.time()  # the timeout covers Blender itself, not the wait for a slot
         try:
             p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                                  env=clean_env(work), cwd=work, start_new_session=True)
             try:
-                so, se = p.communicate(timeout=timeout)
+                if cancel_event is None:
+                    so, se = p.communicate(timeout=timeout)
+                else:
+                    deadline = time.time() + float(timeout)
+                    while True:
+                        if cancel_event.is_set():
+                            _stop_process(p)
+                            p.communicate()
+                            log("Blender: terminated because the job was canceled")
+                            raise JobCanceledError("job canceled")
+                        try:
+                            so, se = p.communicate(timeout=max(0.05, min(0.2, deadline - time.time())))
+                            break
+                        except subprocess.TimeoutExpired:
+                            if time.time() >= deadline:
+                                raise
                 rc = p.returncode
             except subprocess.TimeoutExpired:
                 try:

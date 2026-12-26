@@ -4,7 +4,9 @@ from __future__ import annotations
 import json
 import os
 import re
+import inspect
 import shutil
+import threading
 import time
 from dataclasses import dataclass, field
 from importlib import resources
@@ -52,6 +54,8 @@ class GenOptions:
     # User refinement requests: [{"from_iteration": N, "to_iteration": M, "comment": str, "created_at": float}].
     # Iteration `it` (from_iteration < it <= to_iteration) gets the comment as a high-priority instruction.
     refinements: list[dict] = field(default_factory=list)
+    # Set by the server when the user cancels the job (POST /jobs/{id}/cancel).
+    cancel_event: threading.Event | None = None
 
 
 # ---------------------------------------------------------------- input image
@@ -591,11 +595,18 @@ def _apply_rig(best: dict, out: str, log: Callable[[str], None]) -> None:
 
 
 def _postprocess_iteration(raw_glb: str, post_glb: str, sheet: str, label: str, blender_bin: str | None,
-                          timeout: float, log: Callable[[str], None]) -> dict:
-    """One Blender pass on raw_glb -> post_glb (+ Cycles studio sheet replacing the sculta sheet). Never raises."""
+                          timeout: float, log: Callable[[str], None], cancel_event=None) -> dict:
+    """One Blender pass on raw_glb -> post_glb (+ Cycles studio sheet replacing the sculta sheet).
+
+    Never raises, except JobCanceledError when the job is canceled."""
     studio = sheet[:-4] + "_studio.png"
     try:
-        st = run_blender_post(raw_glb, post_glb, studio, blender_bin=blender_bin, timeout=timeout, log=log)
+        kw = {"cancel_event": cancel_event} if _accepts_kwarg(run_blender_post, "cancel_event") else {}
+        st = run_blender_post(raw_glb, post_glb, studio, blender_bin=blender_bin, timeout=timeout, log=log, **kw)
+    except JobCanceledError:
+        if os.path.exists(studio):
+            os.remove(studio)
+        raise
     except Exception as e:  # noqa: BLE001
         st = {"ok": False, "error": f"{type(e).__name__}: {e}"[:500]}
     if st.get("ok"):
@@ -619,6 +630,9 @@ def _postprocess_iteration(raw_glb: str, post_glb: str, sheet: str, label: str, 
 
 class GenerationError(RuntimeError):
     pass
+
+
+from .providers.base import JobCanceledError  # noqa: E402  (re-exported for server / callers)
 
 
 OUTPUT_FILES = ("model.glb", "model.sculta", "build.py", "preview_sheet.png", "metrics.json", "rig.json",
@@ -725,6 +739,14 @@ def _checkpoint_entry_valid(itdir: str, it: int, e) -> bool:
 
 
 
+def _accepts_kwarg(fn, name: str) -> bool:
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return False
+    return name in params or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+
+
 def generate_model(image_path: str, opts: GenOptions,
                    progress: Callable[[dict], None] | None = None,
                    log: Callable[[str], None] | None = None) -> dict:
@@ -748,6 +770,12 @@ def generate_model(image_path: str, opts: GenOptions,
         prov_kwargs["registry"] = opts.extra["worker_registry"]
     provider = get_provider(provider_name, **prov_kwargs)
     runner = ScultaRunner(opts.sculta_bin)
+    cancel_event = opts.cancel_event
+    runner.cancel_event = cancel_event
+
+    def check_cancel() -> None:
+        if cancel_event is not None and cancel_event.is_set():
+            raise JobCanceledError("job canceled")
     cheat = cheat_sheet()
 
     out = os.path.abspath(opts.out_dir)
@@ -810,14 +838,18 @@ def generate_model(image_path: str, opts: GenOptions,
                 return
             log(f"{label}: streaming... {info.get('chars', 0)} chars ({int(info.get('elapsed_s', 0))}s)")
 
+        check_cancel()
+        kwargs = {"on_progress": heartbeat}
+        if cancel_event is not None and _accepts_kwarg(provider.generate, "cancel_event"):
+            kwargs["cancel_event"] = cancel_event
         try:
-            text, usage = provider.generate(system, messages, opts.model, opts.max_tokens, opts.effort,
-                                            on_progress=heartbeat)
+            text, usage = provider.generate(system, messages, opts.model, opts.max_tokens, opts.effort, **kwargs)
         except TypeError as e:
             # tolerate providers/mocks with the older signature (no on_progress)
             if "on_progress" not in str(e):
                 raise
             text, usage = provider.generate(system, messages, opts.model, opts.max_tokens, opts.effort)
+        check_cancel()
         _add_usage(metrics["usage_total"], usage)
         calls.append({"tag": tag, **usage})
         el = usage.get("elapsed_s")
@@ -831,6 +863,7 @@ def generate_model(image_path: str, opts: GenOptions,
         return text
 
     def compile_logged(path, glb, label):
+        check_cancel()
         log(f"{label}: running sculta eval...")
         t_c = time.time()
         ok_, err_, info_ = runner.compile_script(path, glb)
@@ -859,8 +892,9 @@ def generate_model(image_path: str, opts: GenOptions,
                     f.write(src)
             info_b["build_py"] = bpath
             log(f"{label}: running build.py in sandbox (timeout {build_timeout:g}s)...")
+            check_cancel()
             res = run_build_py(src, os.path.join(scratch_root, f"{it}_{stem}"), timeout=build_timeout,
-                               max_bytes=DEFAULT_MAX_SCULTA_BYTES)
+                               max_bytes=DEFAULT_MAX_SCULTA_BYTES, cancel_event=cancel_event)
             info_b.update({"build_ok": res.ok, "build_seconds": res.elapsed_s})
             if not res.ok:
                 last = (res.error.strip().splitlines() or [""])[-1]
@@ -1023,6 +1057,7 @@ def generate_model(image_path: str, opts: GenOptions,
 
     try:
         for it in range(1, opts.iters + 1):
+            check_cancel()
             saved = restored_entries.get(it)
             resume_compiled = False
             if saved is not None and iteration_done(saved):
@@ -1136,6 +1171,7 @@ def generate_model(image_path: str, opts: GenOptions,
                 progress({"iteration": it, "stage": "rendering"})
                 hero = os.path.join(itdir, f"v{it}_hero.png")
                 sheet = os.path.join(itdir, f"v{it}_sheet.png")
+                check_cancel()
                 log(f"iter {it}: rendering hero + 4-view sheet...")
                 t_r = time.time()
                 hero_ok = runner.render_hero(spath, info, hero)
@@ -1159,10 +1195,13 @@ def generate_model(image_path: str, opts: GenOptions,
             pp = None
             model_glb = glb
             if post_active:
+                check_cancel()
                 progress({"iteration": it, "stage": "post-processing (Blender)"})
                 post_glb = os.path.join(itdir, f"v{it}_post.glb")
+                pp_kw = ({"cancel_event": cancel_event}
+                         if _accepts_kwarg(_postprocess_iteration, "cancel_event") else {})
                 pp = _postprocess_iteration(glb, post_glb, sheet, f"iter {it}", blender_bin,
-                                            float(opts.blender_timeout or BLENDER_TIMEOUT_S), log)
+                                            float(opts.blender_timeout or BLENDER_TIMEOUT_S), log, **pp_kw)
                 if pp.get("ok"):
                     model_glb = post_glb
                     sheet_ok = sheet_ok or bool(pp.get("rendered"))
@@ -1179,6 +1218,7 @@ def generate_model(image_path: str, opts: GenOptions,
             except Exception as e:  # noqa: BLE001
                 conn = {"status": "error", "error": f"{type(e).__name__}: {e}"[:300]}
             log(f"[iter {it}] {summarize(conn)}")
+            check_cancel()
             lint = run_lint(spath, runner=runner, profile=opts.lint_profile)
             try:
                 with open(os.path.join(itdir, f"v{it}_lint.json"), "w") as f:
@@ -1290,7 +1330,20 @@ def generate_model(image_path: str, opts: GenOptions,
         save()
         progress({"iteration": best["iteration"], "stage": "completed"})
         return metrics
+    except JobCanceledError:
+        metrics["status"] = "canceled"
+        metrics.pop("error", None)
+        save()
+        save_checkpoint()
+        log("generation canceled by user; completed iteration checkpoints are kept")
+        raise
     except Exception as e:
+        if cancel_event is not None and cancel_event.is_set():
+            metrics["status"] = "canceled"
+            metrics.pop("error", None)
+            save()
+            save_checkpoint()
+            raise JobCanceledError("job canceled") from None
         metrics["status"] = "failed"
         metrics["error"] = f"{type(e).__name__}: {e}"[:2000]
         save()

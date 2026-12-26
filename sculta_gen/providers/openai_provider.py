@@ -135,9 +135,11 @@ class OpenAICompatProvider(OpenAIProvider):
             headers.pop("Authorization", None)
         return url, headers, body
 
-    def generate_full(self, system, messages, model, max_tokens=None, effort=None, on_progress=None):
+    def generate_full(self, system, messages, model, max_tokens=None, effort=None, on_progress=None,
+                      cancel_event=None):
         if not self.base_url:
             raise ProviderError("openai-compat: base_url / SCULTA_GEN_OPENAI_BASE_URL is not set")
         if not self.api_key:
             self.api_key = "local"
-        return super().generate_full(system, messages, model, max_tokens, effort, on_progress=on_progress)
+        return super().generate_full(system, messages, model, max_tokens, effort, on_progress=on_progress,
+                                     cancel_event=cancel_event)

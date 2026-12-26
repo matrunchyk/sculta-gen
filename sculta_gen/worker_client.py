@@ -396,6 +396,12 @@ async def run_worker_client(
                             t = asyncio.create_task(_handle_request(msg))
                             tasks.add(t)
                             t.add_done_callback(tasks.discard)
+                        elif mtype == "cancel":
+                            req_id = str(msg.get("req_id") or "")
+                            ev = cancels.get(req_id)
+                            if ev is not None:
+                                ev.set()
+                                _log(f"[worker] canceled req={req_id[:8]} (job canceled on server)")
                         elif mtype == "llm_cancel":
                             req_id = str(msg.get("request_id") or "")
                             ev = cancels.get(req_id)

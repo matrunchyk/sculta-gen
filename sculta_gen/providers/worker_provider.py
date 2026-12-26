@@ -46,6 +46,7 @@ class WorkerProvider(BaseProvider):
         max_tokens: int | None = None,
         effort: str | None = None,
         on_progress: Callable[[dict], None] | None = None,
+        cancel_event=None,
     ) -> ProviderResult:
         del max_tokens  # controlled by remote CLI subscription
         if self.registry is None:
@@ -61,6 +62,7 @@ class WorkerProvider(BaseProvider):
             timeout=self.timeout,
             on_progress=on_progress,
             heartbeat_s=self.heartbeat_s,
+            cancel_event=cancel_event,
         )
         if isinstance(res, ProviderResult):
             return res

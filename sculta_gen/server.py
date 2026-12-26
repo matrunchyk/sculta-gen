@@ -26,6 +26,7 @@ from .env import env_get
 from .cli_backends import CLIRateLimitError, available_backends, is_rate_limit_text
 from .pipeline import (CHECKPOINT_FILE, GenOptions, INPUT_MODES, REFINEMENT_COMMENT_MAX_CHARS,
                        _checkpoint_entry_valid, _legacy_iteration_entry, generate_model, normalize_refinements)
+from .providers.base import JobCanceledError
 from .postprocess import blender_concurrency, blender_threads, blender_version, parse_bool, resolve_blender
 from .providers import (
     ALL_PROVIDERS,
@@ -56,7 +57,7 @@ MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 MAX_LOG_TAIL_BYTES = 256 * 1024
 ITER_FILE_RE = re.compile(r"^v(\d+)_(sheet|hero)\.png$|^v(\d+)_eval\.json$")
 ITER_ANY_RE = re.compile(r"^v(\d+)(?:[._]|$)")
-JOB_STATUSES = ("paused", "queued", "running", "completed", "failed", "cancelled")
+JOB_STATUSES = ("paused", "queued", "running", "completed", "failed", "canceled")
 
 _lock = threading.Lock()
 
@@ -583,9 +584,11 @@ def _run_job(
     *,
     on_rate_limit=None,
     on_stage=None,
+    cancel_event: threading.Event | None = None,
 ) -> None:
     t0 = time.time()
     log = _make_logger(job_id, d)
+    opts.cancel_event = cancel_event
     # A (re)started job must not keep a stale error such as "interrupted by server restart".
     _update_job(d, error=None, finished_at=None, status_note=None)
     log(f"START job={job_id} provider={opts.provider} model={opts.model} iters={opts.iters} "
@@ -593,6 +596,9 @@ def _run_job(
 
     def progress(p: dict):
         changes = {"iteration": p.get("iteration"), "stage": p.get("stage")}
+        if cancel_event is not None and cancel_event.is_set():
+            # Keep showing "canceling" until the job unwinds.
+            changes["stage"] = "canceling"
         if "lint" in p:
             changes["lint"] = p["lint"]
         _update_job(d, **changes)
@@ -612,6 +618,11 @@ def _run_job(
             f"watertight={g.get('watertight')} glb_bytes={g.get('glb_bytes')}")
         _update_job(d, status="completed", stage="completed", status_note=None, error=None, finished_at=time.time())
     except Exception as e:  # noqa: BLE001
+        if isinstance(e, JobCanceledError) or (cancel_event is not None and cancel_event.is_set()):
+            log(f"DONE job={job_id} status=canceled elapsed={round(time.time() - t0, 1)}s")
+            _update_job(d, status="canceled", stage="canceled", error=None, status_note=None,
+                        finished_at=time.time())
+            return
         if isinstance(e, WorkerUnavailableError):
             note = scrub_secrets(
                 f"Auto-paused: no worker reconnected within the grace window: {type(e).__name__}: {e}"
@@ -738,6 +749,8 @@ def create_app(
     # A job in a local stage (build.py, sculta eval/render, Blender, lint) does not occupy a remote worker,
     # so the dispatcher may start another queued worker job to use the idle remote capacity.
     running_worker_jobs: dict[str, dict] = {}
+    # Per-job cancel tokens for running jobs: job_id -> threading.Event.
+    job_cancels: dict[str, threading.Event] = {}
 
     def _queue_snapshot() -> dict:
         with cond:
@@ -839,12 +852,14 @@ def create_app(
                 # Remote worker freed for this job's local stage: let a queued job use it.
                 cond.notify_all()
 
-    def _execute_job(jid: str, img_path: str, opts, d: str, kind: str, backend: str | None) -> None:
+    def _execute_job(jid: str, img_path: str, opts, d: str, kind: str, backend: str | None,
+                     cancel_event: threading.Event | None = None) -> None:
         try:
             try:
-                _run_job(jid, img_path, opts, d, on_rate_limit=_on_rate_limit, on_stage=_on_job_stage)
+                _run_job(jid, img_path, opts, d, on_rate_limit=_on_rate_limit, on_stage=_on_job_stage,
+                         cancel_event=cancel_event)
             except TypeError as _te:
-                if "on_rate_limit" not in str(_te) and "on_stage" not in str(_te):
+                if "on_rate_limit" not in str(_te) and "on_stage" not in str(_te) and "cancel_event" not in str(_te):
                     raise
                 try:
                     _run_job(jid, img_path, opts, d, on_rate_limit=_on_rate_limit)
@@ -854,6 +869,7 @@ def create_app(
                     _run_job(jid, img_path, opts, d)
         finally:
             with cond:
+                job_cancels.pop(jid, None)
                 if kind == "worker":
                     running_counts["worker"] = max(0, running_counts["worker"] - 1)
                     running_worker_jobs.pop(jid, None)
@@ -912,6 +928,7 @@ def create_app(
                                     error="missing request.json or input image")
                         continue
                     pending.pop(idx)
+                    job_cancels[jid] = threading.Event()
                     _update_job(d, status="running", started_at=time.time(), stage="starting", status_note=None,
                                 error=None, finished_at=None)
                     if kind == "worker":
@@ -919,7 +936,7 @@ def create_app(
                         running_worker_jobs[jid] = {"backend": backend, "local": False}
                     else:
                         running_counts["api"] += 1
-                    started.append((jid, img_path, opts, d, kind, backend))
+                    started.append((jid, img_path, opts, d, kind, backend, job_cancels[jid]))
                 # Nothing startable: wait for a completion, enqueue, or worker change.
                 if not started:
                     cond.wait(timeout=0.5)
@@ -1337,7 +1354,7 @@ def create_app(
             if st in ("running", "queued"):
                 raise HTTPException(status_code=409,
                                     detail=f"cannot refine a job in status {st!r}; wait until it finishes or pause it")
-            if st not in ("completed", "failed", "paused"):
+            if st not in ("completed", "failed", "paused", "canceled"):
                 raise HTTPException(status_code=409, detail=f"cannot refine job in status {st!r}")
             req = _read_request(d)
             img_path, _opts = _request_to_options(d, req) if req else (None, None)
@@ -1396,12 +1413,46 @@ def create_app(
         _publish_queue()
         return _public(updated)
 
+    @app.post("/jobs/{job_id}/cancel")
+    def cancel_job(job_id: str):
+        """Cancel a queued, paused, or running job. Completed iteration checkpoints are kept."""
+        d = _job_dir(job_id)
+        with cond:
+            job = _read_job(d)
+            st = job.get("status")
+            if st == "canceled":
+                return JSONResponse(status_code=200, content=_public(job))
+            if st in ("queued", "paused"):
+                _remove_pending(job_id)
+                updated = _update_job(d, status="canceled", stage="canceled", error=None, status_note=None,
+                                      finished_at=time.time())
+                action = "queued"
+            elif st == "running":
+                ev = job_cancels.get(job_id)
+                if ev is None:
+                    ev = threading.Event()
+                    job_cancels[job_id] = ev
+                ev.set()
+                updated = _update_job(d, stage="canceling")
+                action = "running"
+            else:
+                raise HTTPException(status_code=409,
+                                    detail=f"cannot cancel job in status {st!r}; only queued, paused, or running jobs can be canceled")
+        log = _make_logger(job_id, d)
+        if action == "queued":
+            log(f"CANCELED job={job_id}")
+            _publish_queue()
+            return JSONResponse(status_code=200, content=_public(updated))
+        log(f"CANCEL requested job={job_id}")
+        _publish_queue()
+        return JSONResponse(status_code=202, content=_public(updated))
+
     @app.post("/jobs/{job_id}/resume")
     def resume_job(job_id: str):
         d = _job_dir(job_id)
         job = _read_job(d)
         st = job.get("status")
-        if st != "paused":
+        if st not in ("paused", "canceled"):
             raise HTTPException(status_code=409, detail=f"cannot resume job in status {st!r}")
         req = _read_request(d)
         img_path, _opts = _request_to_options(d, req) if req else (None, None)

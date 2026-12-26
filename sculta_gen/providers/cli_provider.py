@@ -12,7 +12,7 @@ from ..cli_backends import (
     parse_model_spec,
     run_cli_backend,
 )
-from .base import BaseProvider, ProviderError, ProviderResult, RateLimitError
+from .base import BaseProvider, JobCanceledError, ProviderError, ProviderResult, RateLimitError
 
 
 class CLIProvider(BaseProvider):
@@ -39,6 +39,7 @@ class CLIProvider(BaseProvider):
         max_tokens: int | None = None,
         effort: str | None = None,
         on_progress: Callable[[dict], None] | None = None,
+        cancel_event: threading.Event | None = None,
     ) -> ProviderResult:
         del max_tokens  # controlled by CLI backend subscription
         try:
@@ -80,10 +81,13 @@ class CLIProvider(BaseProvider):
                 timeout=self.timeout,
                 default_backend=self.default_backend,
                 on_chunk=_on_chunk,
+                cancel_event=cancel_event,
             )
         except CLIRateLimitError as e:
             raise RateLimitError(str(e), retry_after=e.retry_after) from None
         except CLIBackendError as e:
+            if cancel_event is not None and cancel_event.is_set():
+                raise JobCanceledError("job canceled") from None
             raise ProviderError(str(e)) from None
         finally:
             stop.set()

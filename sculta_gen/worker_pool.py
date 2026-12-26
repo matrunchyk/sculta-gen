@@ -12,7 +12,7 @@ from typing import Any, Callable
 
 from .cli_backends import BACKENDS, BACKEND_ALIASES
 from .env import env_get
-from .providers.base import ProviderError, ProviderResult, RateLimitError
+from .providers.base import JobCanceledError, ProviderError, ProviderResult, RateLimitError
 
 WORKER_PROTOCOL_VERSION = 1
 DEFAULT_COOLDOWN_S = 900.0
@@ -513,6 +513,7 @@ class WorkerRegistry:
         wanted_backend: str | None,
         exclude: set[str],
         deadline: float | None,
+        cancel_event: threading.Event | None = None,
     ) -> tuple[WorkerSession | None, float | None]:
         """Wait for a free slot on a healthy matching worker.
 
@@ -523,6 +524,8 @@ class WorkerRegistry:
         """
         with self._cond:
             while True:
+                if cancel_event is not None and cancel_event.is_set():
+                    return None, None
                 now = time.time()
                 self._clear_expired_cooldowns_locked(now)
                 chosen, busy_healthy, min_cd = self._pick_locked(wanted_backend, exclude, now)
@@ -533,6 +536,8 @@ class WorkerRegistry:
                 if not busy_healthy or (deadline is not None and now >= deadline):
                     return None, min_cd
                 step = 0.25 if deadline is None else min(0.25, max(0.05, deadline - now))
+                if cancel_event is not None:
+                    step = min(step, 0.1)
                 self._cond.wait(timeout=step)
 
     def _matching_state_locked(
@@ -561,6 +566,7 @@ class WorkerRegistry:
         wanted_backend: str | None,
         exclude: set[str],
         timeout_s: float,
+        cancel_event: threading.Event | None = None,
     ) -> bool:
         """Wait up to *timeout_s* for a matching worker to become usable.
 
@@ -572,6 +578,8 @@ class WorkerRegistry:
         deadline = time.time() + timeout_s
         with self._cond:
             while True:
+                if cancel_event is not None and cancel_event.is_set():
+                    raise JobCanceledError("job canceled")
                 now = time.time()
                 self._clear_expired_cooldowns_locked(now)
                 chosen, busy_healthy, min_cd = self._pick_locked(wanted_backend, exclude, now)
@@ -579,7 +587,10 @@ class WorkerRegistry:
                     return True
                 if now >= deadline:
                     return False
-                self._cond.wait(timeout=min(0.25, max(0.01, deadline - now)))
+                step = min(0.25, max(0.01, deadline - now))
+                if cancel_event is not None:
+                    step = min(step, 0.1)
+                self._cond.wait(timeout=step)
 
     def dispatch(
         self,
@@ -593,6 +604,7 @@ class WorkerRegistry:
         heartbeat_s: float = 15.0,
         slot_wait_s: float | None = None,
         wait_timeout_s: float | None = None,
+        cancel_event: threading.Event | None = None,
     ) -> ProviderResult:
         """Dispatch an LLM request to a matching healthy worker with per-worker 429 failover."""
         wanted_backend, model_override = parse_worker_model_spec(model)
@@ -637,8 +649,97 @@ class WorkerRegistry:
                 "ask a worker host to run 'sculta-gen connect'"
             )
 
+        def _canceled() -> bool:
+            return cancel_event is not None and cancel_event.is_set()
+
+        stop_watch = threading.Event()
+        if cancel_event is not None:
+            # Wake condition waits promptly when the job is canceled.
+            def _cancel_notifier() -> None:
+                while not stop_watch.is_set():
+                    if cancel_event.wait(0.1):
+                        with self._cond:
+                            self._cond.notify_all()
+                        return
+            threading.Thread(target=_cancel_notifier, name="sculta-worker-cancel", daemon=True).start()
+        try:
+            return self._dispatch_loop(
+                model, messages, system=system, effort=effort, timeout=timeout, on_progress=on_progress,
+                heartbeat_s=heartbeat_s, slot_wait_s=slot_wait_s, wait_timeout_s=wait_timeout_s,
+                cancel_event=cancel_event,
+            )
+        finally:
+            stop_watch.set()
+
+    def _dispatch_loop(
+        self,
+        model: str,
+        messages: list[dict[str, Any]],
+        *,
+        system: str | None,
+        effort: str | None,
+        timeout: float,
+        on_progress: Callable[[dict[str, Any]], None] | None,
+        heartbeat_s: float,
+        slot_wait_s: float | None,
+        wait_timeout_s: float | None,
+        cancel_event: threading.Event | None,
+    ) -> ProviderResult:
+        wanted_backend, model_override = parse_worker_model_spec(model)
+        wait_deadline = None if slot_wait_s is None else time.time() + max(0.0, float(slot_wait_s))
+        tried: set[str] = set()
+        last_rl_err: RateLimitError | None = None
+        last_err: ProviderError | None = None
+        disconnect_retries = 0
+        attempts = 0
+
+        def _note(message: str) -> None:
+            if on_progress is None:
+                return
+            try:
+                on_progress({"message": message})
+            except Exception:  # noqa: BLE001
+                pass
+
+        pending: _PendingRequest | None = None
+
+        def _attempt_progress() -> tuple[int, float]:
+            try:
+                chars = int(pending.char_count) if pending is not None else 0
+            except Exception:  # noqa: BLE001
+                chars = 0
+            return chars, round(time.time() - t0, 1)
+
+        grace = (
+            self._worker_wait_timeout_s
+            if wait_timeout_s is None
+            else max(0.0, float(wait_timeout_s))
+        )
+
+        def _unavailable() -> WorkerUnavailableError:
+            backend_label = wanted_backend or "any"
+            detail = f": {last_err}" if last_err is not None else ""
+            return WorkerUnavailableError(
+                f"no healthy worker connected for backend {backend_label!r}"
+                f" within {grace:g}s grace window{detail}; "
+                "ask a worker host to run 'sculta-gen connect'"
+            )
+
+        def _canceled() -> bool:
+            return cancel_event is not None and cancel_event.is_set()
+
+        t0 = time.time()
         while True:
-            worker, min_cd = self._acquire_worker(wanted_backend, tried, wait_deadline)
+            if _canceled():
+                raise JobCanceledError("job canceled")
+            worker, min_cd = self._acquire_worker(wanted_backend, tried, wait_deadline, cancel_event)
+            if _canceled():
+                if worker is not None:
+                    with self._cond:
+                        worker.active = max(0, worker.active - 1)
+                        self._cond.notify_all()
+                    self._notify_change()
+                raise JobCanceledError("job canceled")
             if worker is None:
                 if last_rl_err is not None:
                     cd = min_cd if min_cd is not None else last_rl_err.retry_after
@@ -665,7 +766,7 @@ class WorkerRegistry:
                     )
                 if disconnect_retries > MAX_DISCONNECT_RETRIES:
                     raise _unavailable()
-                if self._wait_for_reconnect(wanted_backend, tried, grace):
+                if self._wait_for_reconnect(wanted_backend, tried, grace, cancel_event):
                     continue
                 raise _unavailable()
 
@@ -739,12 +840,23 @@ class WorkerRegistry:
             timed_out = False
 
             while not pending.done.is_set():
+                if _canceled():
+                    worker.enqueue_send({"type": "cancel", "req_id": req_id})
+                    with self._cond:
+                        worker.in_flight.pop(req_id, None)
+                        if not worker.closed:
+                            worker.active = max(0, worker.active - 1)
+                        self._cond.notify_all()
+                    self._notify_change()
+                    raise JobCanceledError("job canceled")
                 now = time.time()
                 if now >= req_deadline:
                     timed_out = True
                     worker.enqueue_send({"type": "llm_cancel", "request_id": req_id})
                     break
                 step = min(0.25, max(0.05, req_deadline - now))
+                if cancel_event is not None:
+                    step = min(step, 0.1)
                 if next_hb != float("inf"):
                     step = min(step, max(0.05, next_hb - now))
                 if pending.done.wait(timeout=step):

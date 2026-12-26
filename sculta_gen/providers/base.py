@@ -15,6 +15,10 @@ class ProviderError(RuntimeError):
     """Raised when a provider call fails (after retries)."""
 
 
+class JobCanceledError(Exception):
+    """Raised when the owning job was canceled by the user (POST /jobs/{id}/cancel)."""
+
+
 class RateLimitError(ProviderError):
     """Raised when a provider returns HTTP 429 or reports quota/rate-limit exhaustion."""
 
@@ -163,27 +167,52 @@ class BaseProvider:
     # -- common -----------------------------------------------------------
     def generate(self, system: str, messages: list[dict], model: str,
                  max_tokens: int | None = None, effort: str | None = None,
-                 on_progress: Callable[[dict], None] | None = None) -> tuple[str, dict]:
-        res = self.generate_full(system, messages, model, max_tokens, effort, on_progress=on_progress)
+                 on_progress: Callable[[dict], None] | None = None,
+                 cancel_event: threading.Event | None = None) -> tuple[str, dict]:
+        res = self.generate_full(system, messages, model, max_tokens, effort, on_progress=on_progress,
+                                 cancel_event=cancel_event)
         return res.text, res.usage
 
     def generate_full(self, system: str, messages: list[dict], model: str,
                       max_tokens: int | None = None, effort: str | None = None,
-                      on_progress: Callable[[dict], None] | None = None) -> ProviderResult:
+                      on_progress: Callable[[dict], None] | None = None,
+                      cancel_event: threading.Event | None = None) -> ProviderResult:
         if not self.api_key:
             raise ProviderError(f"{self.name}: {self.env_key} is not set")
         url, headers, body = self.build_request(system, messages, model, max_tokens, effort)
         last_err = ""
+
+        def _check_cancel() -> None:
+            if cancel_event is not None and cancel_event.is_set():
+                raise JobCanceledError("job canceled")
+
         for attempt in range(1, self.max_attempts + 1):
+            _check_cancel()
             t0 = time.time()
+            watcher_stop = threading.Event()
             try:
                 with httpx.Client(timeout=httpx.Timeout(self.timeout, connect=30.0), transport=self.transport) as client:
+                    if cancel_event is not None:
+                        # Closing the client from a watcher unblocks a stream that is waiting for the next chunk.
+                        def _watch(cl=client) -> None:
+                            while not watcher_stop.wait(0.1):
+                                if cancel_event.is_set():
+                                    try:
+                                        cl.close()
+                                    except Exception:  # noqa: BLE001
+                                        pass
+                                    return
+                        threading.Thread(target=_watch, name="sculta-gen-cancel", daemon=True).start()
                     with client.stream("POST", url, headers=headers, json=body) as r:
                         if r.status_code != 200:
                             err = r.read().decode("utf-8", errors="replace")[:1500]
                             last_err = f"HTTP {r.status_code}: {self._scrub(err)}"
                             if r.status_code in self.retry_statuses and attempt < self.max_attempts:
-                                time.sleep(min(60, 10 * attempt))
+                                if cancel_event is not None:
+                                    if cancel_event.wait(min(60, 10 * attempt)):
+                                        raise JobCanceledError("job canceled")
+                                else:
+                                    time.sleep(min(60, 10 * attempt))
                                 continue
                             if r.status_code == 429:
                                 ra = None
@@ -198,25 +227,51 @@ class BaseProvider:
                         hb = _Heartbeat(on_progress, float(self.heartbeat_s))
                         hb.start()
                         try:
-                            res = self.parse_stream(hb.wrap(r.iter_lines()))
+                            lines = hb.wrap(r.iter_lines())
+                            if cancel_event is not None:
+                                lines = _cancel_checked(lines, cancel_event)
+                            res = self.parse_stream(lines)
+                        except JobCanceledError:
+                            raise
                         except ProviderError as e:
+                            _check_cancel()
                             # stream error payloads come from the provider; never let a key echo through
                             raise ProviderError(self._scrub(str(e))) from None
                         finally:
                             hb.stop()
+                _check_cancel()
                 res.usage["elapsed_s"] = round(time.time() - t0, 2)
                 res.usage["attempts"] = attempt
                 return res
-            except (httpx.TransportError, ConnectionError) as e:
+            except (httpx.TransportError, ConnectionError, RuntimeError) as e:
+                _check_cancel()
+                if isinstance(e, RuntimeError):
+                    raise
                 last_err = f"{type(e).__name__}: {self._scrub(str(e))[:500]}"
                 if attempt < self.max_attempts:
-                    time.sleep(min(60, 10 * attempt))
+                    if cancel_event is not None:
+                        if cancel_event.wait(min(60, 10 * attempt)):
+                            raise JobCanceledError("job canceled")
+                    else:
+                        time.sleep(min(60, 10 * attempt))
                     continue
                 raise ProviderError(f"{self.name}: {last_err}") from None
+            finally:
+                watcher_stop.set()
         raise ProviderError(f"{self.name}: {last_err}")
 
     def _scrub(self, s: str) -> str:
         return s.replace(self.api_key, "[REDACTED]") if self.api_key else s
+
+
+def _cancel_checked(lines: Iterable[str | bytes], cancel_event: threading.Event) -> Iterator[str | bytes]:
+    """Yield stream lines, raising JobCanceledError as soon as the job is canceled."""
+    for line in lines:
+        if cancel_event.is_set():
+            raise JobCanceledError("job canceled")
+        yield line
+    if cancel_event.is_set():
+        raise JobCanceledError("job canceled")
 
 
 def _json(payload: str) -> dict:

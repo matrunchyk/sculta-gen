@@ -26,7 +26,8 @@ Public routes (`GET /health`, `GET /dashboard*`) never expose secrets.
 | `GET /jobs` | Protected | List recent jobs |
 | `GET /jobs/{id}` | Protected | Status, stage, metrics, connectivity, lint, post-process stats, file URLs |
 | `POST /jobs/{id}/pause` | Protected | Pause a `queued` job (`409` if already running/finished) |
-| `POST /jobs/{id}/resume` | Protected | Resume a `paused` job into the queue |
+| `POST /jobs/{id}/resume` | Protected | Resume a `paused` or `canceled` job into the queue |
+| `POST /jobs/{id}/cancel` | Protected (`submit`) | Cancel a `queued`, `paused`, or `running` job (`200` when canceled immediately, `202` when a running job starts canceling) |
 | `POST /jobs/{id}/refine` | Protected (`submit`) | Queue extra iteration(s) with a user comment, continuing from saved checkpoints (`202`) |
 | `POST /jobs/resume-all` | Protected | Bulk resume all `paused` jobs in creation order |
 | `POST /jobs/pause-all` | Protected | Bulk pause all `queued` jobs |
@@ -45,6 +46,31 @@ Public routes (`GET /health`, `GET /dashboard*`) never expose secrets.
 
 When `SCULTA_GEN_AUTH_TOKEN` is set, read endpoints (`GET /jobs*`, `GET /queue`, `GET /workers`) require the `viewer` scope, and mutations (`POST /jobs*`, `POST /queue/*`) require `submit`. `submit` implies `viewer`; `admin` implies all scopes. Responses are `401` for a missing, invalid, expired, or revoked token and `403` for a valid token that lacks the scope. When `SCULTA_GEN_AUTH_TOKEN` is unset the server stays open, but a request that does send a scoped token is still checked against it.
 
+## `POST /jobs/{id}/cancel`
+
+Cancels a job that is `queued`, `paused`, or `running`. Requires the `submit` scope (a `viewer`-only token gets `403`).
+
+```bash
+curl -X POST http://localhost:8000/jobs/$JOB_ID/cancel   -H "Authorization: Bearer $SCULTA_GEN_TOKEN"
+```
+
+| Current status | Result |
+| --- | --- |
+| `queued` or `paused` | `200` with the public job. The job leaves the queue, `status` and `stage` become `canceled`, `error` and `status_note` are cleared, `finished_at` is set, and `CANCELED job=<id>` is appended to `job.log` |
+| `running` | `202` with the public job and `stage` set to `canceling`. The in-flight work is aborted (see below); when the job unwinds, `status` and `stage` become `canceled`, `error` stays `null`, and `DONE job=<id> status=canceled elapsed=...` is appended to `job.log` |
+| `canceled` | `200` with the public job (idempotent, so a double click never errors) |
+| `completed` or `failed` | `409` with a message naming the status |
+
+Aborting a running job:
+
+- **Remote workers:** if the job is waiting for a worker slot or streaming a response, the server sends `{"type": "cancel", "req_id": "..."}` to the worker over `WS /ws/worker` and releases the worker slot. `sculta-gen connect` stops the active `claude` / `codex` / `agent` subprocess and frees its concurrency slot.
+- **Direct API providers** (`openai`, `anthropic`, `gemini`, `openai-compat`): the streaming response is closed as soon as the cancel arrives.
+- **Local `cli` provider:** the CLI subprocess is terminated.
+- **Local stages:** a job waiting for a Blender slot stops waiting, and a running `blender`, `build.py`, or `sculta` subprocess is terminated (`SIGTERM`, then `SIGKILL`).
+- Dispatcher and worker slots are freed as soon as the job unwinds, and iterations that already finished stay on disk as checkpoints.
+
+A `canceled` job can be continued later: `POST /jobs/{id}/resume` puts it back in the queue (finished iterations are restored from checkpoints), and `POST /jobs/{id}/refine` works when at least one iteration checkpoint exists. `GET /queue` reports a `canceled` count in `counts`.
+
 ## `POST /jobs/{id}/refine`
 
 Adds iteration(s) to an existing job and steers them with a user comment, without redoing finished iterations.
@@ -61,7 +87,7 @@ curl -X POST http://localhost:8000/jobs/$JOB_ID/refine \
 | `comment` | string | Required. Non-empty after trimming, at most 4000 characters |
 | `add_iters` | integer | Optional, default `1`, range `1`–`5` |
 
-- **Allowed** when the job is `completed`, or when it is `failed` / `paused` and at least one iteration checkpoint exists on disk.
+- **Allowed** when the job is `completed`, or when it is `failed` / `paused` / `canceled` and at least one iteration checkpoint exists on disk.
 - **`409`** when the job is `running` or `queued`, or when a `failed` / `paused` job has no completed iteration checkpoint.
 - **`400`** for a missing/empty/too long `comment` or an `add_iters` outside `1`–`5`. **`403`** for a `viewer`-only token.
 - `base_iters` is the highest valid checkpointed iteration (for a `completed` job, at least its current `iters`). The job's `iters` becomes `base_iters + add_iters`.
@@ -107,7 +133,7 @@ Events emitted:
 
 Used by `sculta-gen connect`. Requires the `worker` scope (root admin token, or a scoped token with `worker` or `admin`). Auth token is sent via `Authorization: Bearer <token>` (closes with `1008` or rejects HTTP handshake with `401`/`403` on mismatch). A revoked or expired token is closed with `4003` (`token revoked`); revoking a token also closes its live worker connections with `4003`.
 
-Message types: `register`, `llm_request`, `llm_chunk`, `llm_result`, `llm_error`, `llm_cancel`, `ping` / `pong`.
+Message types: `register`, `llm_request`, `llm_chunk`, `llm_result`, `llm_error`, `llm_cancel`, `cancel` (`{"type": "cancel", "req_id": "..."}`, sent when the owning job is canceled), `ping` / `pong`.
 
 ## Local Bridge HTTP Endpoints (`sculta-gen bridge`)
 

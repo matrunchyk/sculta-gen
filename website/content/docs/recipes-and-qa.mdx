@@ -274,6 +274,20 @@ Practical, copy-pasteable setups ranging from a single quick render to a multi-f
     To disable automatic pausing, set `SCULTA_GEN_AUTO_PAUSE_ON_RATE_LIMIT=false`.
   </Accordion>
 
+  <Accordion title="How do I cancel a job that is queued, paused, or already running?">
+    Open the job at `/dashboard/jobs/{id}` (or use its card on `/dashboard`) and click **Cancel**, then **Confirm cancel** in the inline confirmation. The confirmation disappears by itself after about 5 seconds if you do nothing.
+
+    A `queued` or `paused` job becomes `canceled` right away. A `running` job shows **Canceling…** while the current step is stopped: the remote worker is told to stop its CLI subprocess, a direct API stream is closed, and a running Blender, `build.py`, or `sculta` process is terminated. The job then ends as `canceled` (not `failed`), and its worker slot is freed immediately.
+
+    Via the API:
+
+    ```bash
+    curl -X POST -H "Authorization: Bearer $SCULTA_GEN_AUTH_TOKEN" http://localhost:8000/jobs/$JOB_ID/cancel
+    ```
+
+    Iterations that already finished stay on disk. Click **Resume** to continue a canceled job from its checkpoints, or use **Refine model** with a comment if at least one iteration finished. Canceling a job that is already `canceled` returns `200`; canceling a `completed` or `failed` job returns `409`. Viewer tokens cannot cancel jobs.
+  </Accordion>
+
   <Accordion title="How do I ask for one more iteration with a specific change, like a controllable steering wheel?">
     Open the job at `/dashboard/jobs/{id}`, write the change in the **Refine model** panel (for example `steering wheel must be controllable as a separate named part`), pick **+1**, **+2**, or **+3**, and click **Refine**. You can also call `POST /jobs/{id}/refine` with `{"comment": "...", "add_iters": 1}` using a `submit` or `admin` token.
 

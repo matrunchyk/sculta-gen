@@ -6,7 +6,9 @@ import math
 import os
 import re
 import shutil
+import signal
 import subprocess
+import time
 
 from PIL import Image, ImageDraw, ImageFont
 
@@ -50,10 +52,54 @@ def _font(size: int):
         return ImageFont.load_default()
 
 
+def run_cancellable(cmd: list[str], timeout: float, cancel_event=None) -> subprocess.CompletedProcess:
+    """subprocess.run(capture_output=True, text=True) that terminates the child when *cancel_event* is set.
+
+    Raises subprocess.TimeoutExpired on timeout and JobCanceledError on cancellation.
+    """
+    if cancel_event is None:
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    from .providers.base import JobCanceledError
+    if cancel_event.is_set():
+        raise JobCanceledError("job canceled")
+    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
+    deadline = time.time() + float(timeout)
+    while True:
+        try:
+            so, se = p.communicate(timeout=0.2)
+            return subprocess.CompletedProcess(cmd, p.returncode, so, se)
+        except subprocess.TimeoutExpired:
+            canceled = cancel_event.is_set()
+            if not canceled and time.time() < deadline:
+                continue
+            try:
+                os.killpg(p.pid, signal.SIGTERM)
+            except Exception:  # noqa: BLE001
+                p.terminate()
+            try:
+                p.wait(timeout=2)
+            except Exception:  # noqa: BLE001
+                try:
+                    os.killpg(p.pid, signal.SIGKILL)
+                except Exception:  # noqa: BLE001
+                    p.kill()
+            so, se = p.communicate()
+            if canceled:
+                raise JobCanceledError("job canceled") from None
+            raise subprocess.TimeoutExpired(cmd, timeout, output=so, stderr=se) from None
+
+
+def _reraise_if_canceled(e: BaseException) -> None:
+    from .providers.base import JobCanceledError
+    if isinstance(e, JobCanceledError):
+        raise e
+
+
 class ScultaRunner:
     def __init__(self, binary: str | None = None, timeout: int = 900):
         self.binary = resolve_sculta(binary)
         self.timeout = timeout
+        self.cancel_event = None
 
     # -- compile ----------------------------------------------------------
     def compile_script(self, path: str, glb: str) -> tuple[bool, str, dict | None]:
@@ -79,15 +125,15 @@ class ScultaRunner:
 
     def _glb_health(self, glb: str) -> dict | None:
         try:
-            r = subprocess.run([self.binary, "inspect", "--json", glb], capture_output=True, text=True,
-                               timeout=self.timeout)
+            r = run_cancellable([self.binary, "inspect", "--json", glb], self.timeout, self.cancel_event)
             d = _loads(r.stdout) or {}
             inv = d.get("invariants") or {}
             names = sorted(str(p.get("name")) for p in (d.get("parts") or []) if isinstance(p, dict))
             return {"watertight": inv.get("watertight"), "boundary_edges": inv.get("boundary_edges"),
                     "non_manifold_edges": inv.get("non_manifold_edges"), "names": names,
                     "faces": inv.get("faces")}
-        except Exception:  # noqa: BLE001
+        except Exception as e:  # noqa: BLE001
+            _reraise_if_canceled(e)
             return None
 
     def repair_glb(self, glb: str) -> dict:
@@ -142,7 +188,7 @@ class ScultaRunner:
             os.remove(glb)
         cmd = [self.binary, "eval", "--scene", "--json"] + ([] if strict else ["--no-strict"]) + ["--out", glb, path]
         try:
-            r = subprocess.run(cmd, capture_output=True, text=True, timeout=self.timeout)
+            r = run_cancellable(cmd, self.timeout, self.cancel_event)
         except subprocess.TimeoutExpired:
             return False, f"sculta eval timed out after {self.timeout}s", None
         info = _loads(r.stdout)
@@ -210,7 +256,7 @@ class ScultaRunner:
             cmd += ["--smooth", str(smooth)]
         cmd += ["--out", out, script]
         try:
-            r = subprocess.run(cmd, capture_output=True, text=True, timeout=self.timeout)
+            r = run_cancellable(cmd, self.timeout, self.cancel_event)
         except subprocess.TimeoutExpired:
             return False
         finally:
@@ -237,7 +283,7 @@ class ScultaRunner:
             cmd += ["--mode", mode]
         cmd += ["--out", out, script]
         try:
-            r = subprocess.run(cmd, capture_output=True, text=True, timeout=self.timeout)
+            r = run_cancellable(cmd, self.timeout, self.cancel_event)
         except subprocess.TimeoutExpired:
             return False
         return r.returncode == 0 and os.path.exists(out)
@@ -287,8 +333,7 @@ class ScultaRunner:
     def inspect_glb(self, glb: str, script: str | None = None) -> dict:
         st: dict = {"glb_bytes": os.path.getsize(glb) if os.path.exists(glb) else 0}
         try:
-            r = subprocess.run([self.binary, "inspect", "--json", glb], capture_output=True, text=True,
-                               timeout=self.timeout)
+            r = run_cancellable([self.binary, "inspect", "--json", glb], self.timeout, self.cancel_event)
             d = _loads(r.stdout) or {}
             inv = d.get("invariants", {})
             st.update({"vertices": inv.get("verts"), "faces": inv.get("faces"), "tris": inv.get("tris"),
@@ -296,11 +341,12 @@ class ScultaRunner:
                        "boundary_edges": inv.get("boundary_edges"), "glb_nodes": len(d.get("parts") or []),
                        "size": inv.get("size"), "bbox_min": inv.get("bbox_min"), "bbox_max": inv.get("bbox_max")})
         except Exception as e:  # noqa: BLE001
+            _reraise_if_canceled(e)
             st["inspect_error"] = str(e)[:300]
         if script:
             try:
-                r2 = subprocess.run([self.binary, "eval", "--scene", "--json", "--no-strict", script], capture_output=True,
-                                    text=True, timeout=self.timeout)
+                r2 = run_cancellable([self.binary, "eval", "--scene", "--json", "--no-strict", script], self.timeout,
+                                         self.cancel_event)
                 d2 = _loads(r2.stdout) or {}
                 parts = d2.get("parts") or {}
                 st["parts"] = len([n for n in parts if not n.startswith("_")])
@@ -309,6 +355,7 @@ class ScultaRunner:
                     st["instances"] = int(m.group(2))
                 st["parts_not_watertight"] = [n for n, p in parts.items() if p.get("watertight") is False]
             except Exception as e:  # noqa: BLE001
+                _reraise_if_canceled(e)
                 st["eval_error"] = str(e)[:300]
         return st
 
@@ -411,7 +458,8 @@ def run_lint(sculta_path: str, binary: str | None = None, timeout: int = 300, ru
     def call(relaxed: bool):
         cmd = ([b, "lint", "--scene", "--json"] + (["--profile", prof] if use_profile[0] else [])
                + (["--no-strict"] if relaxed else []) + [sculta_path])
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        ce = runner.cancel_event if runner is not None else None
+        r = run_cancellable(cmd, timeout, ce)
         return r, _loads(r.stdout)
 
     try:
@@ -437,6 +485,9 @@ def run_lint(sculta_path: str, binary: str | None = None, timeout: int = 300, ru
     except subprocess.TimeoutExpired:
         return _lint_unavailable(f"sculta lint timed out after {timeout}s")
     except Exception as e:  # noqa: BLE001
+        from .providers.base import JobCanceledError
+        if isinstance(e, JobCanceledError):
+            raise
         return _lint_unavailable(f"{type(e).__name__}: {e}")
 
 

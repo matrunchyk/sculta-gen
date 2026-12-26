@@ -115,7 +115,7 @@ def _clean_traceback(stderr: str, workdir: str) -> str:
 
 
 def run_build_py(source: str, workdir: str, timeout: float = DEFAULT_TIMEOUT_S,
-                 max_bytes: int = DEFAULT_MAX_SCULTA_BYTES) -> BuildResult:
+                 max_bytes: int = DEFAULT_MAX_SCULTA_BYTES, cancel_event=None) -> BuildResult:
     """Execute build.py source in the sandbox workdir and return the generated .sculta text."""
     workdir = os.path.abspath(workdir)
     if os.path.isdir(workdir):
@@ -136,8 +136,37 @@ def run_build_py(source: str, workdir: str, timeout: float = DEFAULT_TIMEOUT_S,
                                 text=True, errors="replace", preexec_fn=_limits(timeout, max_bytes))
     except Exception as e:  # noqa: BLE001
         return BuildResult(False, error=f"could not start build.py sandbox: {type(e).__name__}: {e}")
+    canceled = False
     try:
-        stdout, stderr = proc.communicate(timeout=timeout)
+        if cancel_event is None:
+            stdout, stderr = proc.communicate(timeout=timeout)
+        else:
+            deadline = time.time() + float(timeout)
+            while True:
+                if cancel_event.is_set():
+                    canceled = True
+                    break
+                try:
+                    stdout, stderr = proc.communicate(timeout=max(0.05, min(0.2, deadline - time.time())))
+                    break
+                except subprocess.TimeoutExpired:
+                    if time.time() >= deadline:
+                        raise
+            if canceled:
+                try:
+                    proc.terminate()
+                except Exception:  # noqa: BLE001
+                    pass
+                try:
+                    stdout, stderr = proc.communicate(timeout=2)
+                except subprocess.TimeoutExpired:
+                    try:
+                        os.killpg(proc.pid, signal.SIGKILL)
+                    except Exception:  # noqa: BLE001
+                        proc.kill()
+                    stdout, stderr = proc.communicate()
+                from .providers.base import JobCanceledError
+                raise JobCanceledError("job canceled")
     except subprocess.TimeoutExpired:
         timed_out = True
         try:

@@ -27,7 +27,15 @@ You do not need an external batch script to process dozens of images. Upload the
 | All jobs | Resume every `paused` job in creation order | `POST /jobs/resume-all` |
 | All jobs | Pause every `queued` job | `POST /jobs/pause-all` |
 | Single job | Pause a `queued` job | `POST /jobs/{id}/pause` |
-| Single job | Resume a `paused` job | `POST /jobs/{id}/resume` |
+| Single job | Resume a `paused` or `canceled` job | `POST /jobs/{id}/resume` |
+| Single job | Cancel a `queued`, `paused`, or `running` job | `POST /jobs/{id}/cancel` |
+
+### Canceling a job
+
+- **Cancel** is available on a `queued`, `paused`, or `running` job, both in the job header on `/dashboard/jobs/{id}` and on the job card in `/dashboard`. It is hidden for `viewer` tokens.
+- Clicking **Cancel** asks for confirmation inline: **Confirm cancel** and **Keep** appear next to it, and the prompt reverts on its own after about 5 seconds (or on **Keep** / `Esc`).
+- A `queued` or `paused` job becomes `canceled` immediately. A `running` job shows **Canceling…** while its current step is aborted: a remote worker receives a cancel message and stops its CLI subprocess, a direct API stream is closed, and a running Blender, `build.py`, or `sculta` subprocess is terminated. The job then ends as `canceled`, not `failed`.
+- `canceled` has its own muted badge and a **Canceled** filter on the jobs page. Iterations that already finished are kept, so **Resume** continues a canceled job from its checkpoints, and **Refine model** is available when at least one iteration finished.
 
 ### Restart persistence & secret safety
 
@@ -60,7 +68,7 @@ With `SCULTA_GEN_AUTO_PAUSE_ON_RATE_LIMIT=true` (the **default**):
 
 - Live queue bar (paused/running state, queued/paused/running/done counts, Pause/Resume Queue, Resume All, Pause All).
 - Live **Workers** status strip showing connected `sculta-gen connect` peers, backends, active slots, completed counts, and cooldown timers.
-- Job cards with thumbnails, status, USD cost estimate, connectivity/lint badges, and per-job Pause/Resume actions.
+- Job cards with thumbnails, status, USD cost estimate, connectivity/lint badges, and per-job Pause/Resume/Cancel actions. Status filters include **Canceled**.
 - Multi-file **+ New Job** modal with **Add paused (to pool)**.
 
 ### 2. Job Detail (`/dashboard/jobs/{id}`)
@@ -70,7 +78,8 @@ With `SCULTA_GEN_AUTO_PAUSE_ON_RATE_LIMIT=true` (the **default**):
 - **Iterations**: browse every `v1`, `v2`, `v3` sheet, hero render, repair count, and eval JSON.
 - **Downloads & Exports**: `model.glb`, `model_raw.glb`, `rig.json`, `build.py`, `model.sculta`, `STL`, `STEP`, `3MF`, `USDZ`, `OBJ`, and 3-view orthographic `SVG` blueprint.
 - **Live Log Tail**: real-time streaming of LLM chunks, connectivity reports, lint findings, and Blender progress.
-- **Refine model**: on a `completed` job (or a `failed` / `paused` job with at least one finished iteration), tokens with the `submit` or `admin` scope see a **Refine model** panel. Write a comment (for example `steering wheel must be controllable as a separate named part`), choose **+1**, **+2**, or **+3** iterations, and click **Refine**. The job goes back to `queued`, finished iterations are restored from checkpoints, and only the new iteration(s) run with your comment. Saved refinement comments are listed above the view tabs with the iteration range they apply to. Viewer tokens do not see the panel.
+- **Cancel**: on a `running`, `queued`, or `paused` job, a subtle **Cancel** button with an inline **Confirm cancel** / **Keep** confirmation (see [Canceling a job](#canceling-a-job)).
+- **Refine model**: on a `completed` job (or a `failed` / `paused` / `canceled` job with at least one finished iteration), tokens with the `submit` or `admin` scope see a **Refine model** panel. Write a comment (for example `steering wheel must be controllable as a separate named part`), choose **+1**, **+2**, or **+3** iterations, and click **Refine**. The job goes back to `queued`, finished iterations are restored from checkpoints, and only the new iteration(s) run with your comment. Saved refinement comments are listed above the view tabs with the iteration range they apply to. Viewer tokens do not see the panel.
 
 ![Headless Blender Cycles 2×2 studio render sheet](/images/cycles-render.png)
 

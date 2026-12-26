@@ -63,7 +63,8 @@
   .pill { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; }
   .pill.paused { background: #433419; color: #f2c66b; }
   .pill.queued { background: #2a3140; color: #c3cad6; }
-  .pill.cancelled { background: #2c2d35; color: #9aa4b5; }
+  .pill.canceled { background: #2e3138; color: #aeb6c4; border: 1px solid #454b58; padding: 0 7px; }
+  .pill.canceling { background: #3a3326; color: #e2c58a; }
   .queuebar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 0 0 14px; padding: 10px 14px;
     background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius); font-size: 13px; }
   .queuebar .qstats { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; color: var(--muted); }
@@ -231,6 +232,26 @@
   .iter-strip button.active { border-color: var(--accent); background: #17233a; }
   .iter-strip button .s { font-size: 11px; color: var(--muted); }
   .iter-view { display: grid; grid-template-columns: 2fr 1fr; gap: 12px; }
+  /* cancel controls */
+  .cxl { display: inline-flex; align-items: center; gap: 6px; }
+  .cxl button { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+  button.jact.cancel { color: #f2a3b0; border-color: #4a3038; background: rgba(240,100,122,.07); }
+  button.jact.cancel:hover { color: #ffc2cb; border-color: #7a3d4a; background: rgba(240,100,122,.14); }
+  button.jact.cancel-confirm { color: #fff; border-color: #b8455a; background: #a33a4d; font-weight: 600; }
+  button.jact.cancel-confirm:hover { background: #b8455a; border-color: #c9556a; }
+  button.jact.cancel-keep { color: var(--muted); background: transparent; }
+  button.jact.cancel-keep:hover { color: var(--text); }
+  .cxl .cq { font-size: 12px; color: var(--muted); white-space: nowrap; }
+  .cxl .spin, .canceling-note .spin { width: 11px; height: 11px; border-radius: 50%; border: 2px solid rgba(226,197,138,.3);
+    border-top-color: #e2c58a; animation: refine-spin .7s linear infinite; display: inline-block; }
+  button.jact.canceling { color: #e2c58a; border-color: #5a4a2a; background: rgba(242,184,75,.08); cursor: progress; }
+  .cxl button:focus-visible { outline: 2px solid rgba(240,100,122,.55); outline-offset: 2px; }
+  .cxl-msg { font-size: 12px; color: #ffb3bf; }
+  .canceling-note { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: #e2c58a; }
+  @media (max-width: 560px) {
+    .detail-head .cxl { flex-wrap: wrap; }
+    .linkbox { margin-left: 0; }
+  }
   /* refine panel */
   .refine { position: relative; margin: 0 0 14px; padding: 16px 18px 14px; overflow: hidden;
     background: linear-gradient(180deg, #172033 0%, var(--panel) 70%); border-color: #2f3d57;
@@ -410,6 +431,7 @@
         <span class="muted" id="dElapsed"></span>
         <button type="button" class="jact mut" id="dPauseBtn" hidden>Pause</button>
         <button type="button" class="jact primary mut" id="dResumeBtn" hidden>Start</button>
+        <span class="cxl mut" id="dCancel" hidden></span>
         <span class="linkbox"><input type="text" id="dLink" readonly aria-label="Direct link"><button class="small" id="dCopy">Copy link</button></span>
       </div>
       <div class="progress" id="dProgress" hidden><div></div></div>
@@ -988,7 +1010,8 @@
     var paused = q ? !!q.paused : !!(state.health && state.health.queue_paused);
     pill.className = "pill " + (paused ? "paused" : "completed");
     pill.textContent = paused ? "queue paused" : "queue active";
-    stats.innerHTML = "running <b>" + (counts.running || 0) + "</b> · queued <b>" + (counts.queued || 0) + "</b> · paused <b>" + (counts.paused || 0) + "</b>";
+    stats.innerHTML = "running <b>" + (counts.running || 0) + "</b> · queued <b>" + (counts.queued || 0) + "</b> · paused <b>" + (counts.paused || 0) + "</b>"
+      + (counts.canceled ? " · canceled <b>" + counts.canceled + "</b>" : "");
     if (paused && q && q.reason) { reason.hidden = false; reason.textContent = q.reason; }
     else { reason.hidden = true; reason.textContent = ""; }
     toggle.textContent = paused ? "Resume Queue" : "Pause Queue";
@@ -1138,7 +1161,7 @@
   // ---------------- Page 1: jobs list ----------------
   function renderFilters() {
     var sf = $("statusFilters"); sf.replaceChildren();
-    [["all", "All"], ["paused", "Paused"], ["queued", "Queued"], ["running", "Running"], ["completed", "Completed"], ["failed", "Failed"]].forEach(function (kv) {
+    [["all", "All"], ["paused", "Paused"], ["queued", "Queued"], ["running", "Running"], ["completed", "Completed"], ["failed", "Failed"], ["canceled", "Canceled"]].forEach(function (kv) {
       var n = kv[0] === "all" ? state.jobs.length : state.jobs.filter(function (j) { return j.status === kv[0]; }).length;
       var b = el("button", state.filterStatus === kv[0] ? "active" : "", kv[1] + " " + n);
       b.type = "button"; b.addEventListener("click", function () { state.filterStatus = kv[0]; renderJobs(); });
@@ -1197,8 +1220,8 @@
       var m2 = el("div", "jmeta");
       m2.appendChild(el("span", "mono", j.job_id.slice(0, 8)));
       m2.appendChild(el("span", null, fmtTime(j.created_at)));
-      if (j.status === "paused") {
-        var sbBtn = el("button", "jact primary mut", "Start");
+      if (j.status === "paused" || j.status === "canceled") {
+        var sbBtn = el("button", "jact primary mut", j.status === "canceled" ? "Resume" : "Start");
         sbBtn.type = "button"; sbBtn.style.marginLeft = "auto";
         sbBtn.addEventListener("click", function (ev) { ev.preventDefault(); ev.stopPropagation(); postJobAction(j.job_id, "resume"); });
         m2.appendChild(sbBtn);
@@ -1207,6 +1230,12 @@
         pbBtn.type = "button"; pbBtn.style.marginLeft = "auto";
         pbBtn.addEventListener("click", function (ev) { ev.preventDefault(); ev.stopPropagation(); postJobAction(j.job_id, "pause"); });
         m2.appendChild(pbBtn);
+      }
+      if (cancelable(j)) {
+        var cx = el("span", "cxl mut");
+        if (j.status !== "queued") cx.style.marginLeft = "auto";
+        renderCancelControl(cx, j, true);
+        m2.appendChild(cx);
       }
       body.appendChild(m2);
       a.appendChild(body);
@@ -1401,7 +1430,10 @@
     if (!state.route || state.route.page !== "detail" || state.route.id !== id) return;
     state.detail = j;
     $("dMissing").hidden = true; $("dBody").hidden = false;
-    var st = $("dStatus"); st.className = "pill " + (j.status || ""); st.textContent = j.status || "?";
+    var st = $("dStatus");
+    var canceling = j.status === "running" && j.stage === "canceling";
+    st.className = "pill " + (canceling ? "canceling" : (j.status || ""));
+    st.textContent = canceling ? "canceling" : (j.status || "?");
     $("dModel").textContent = (j.provider || "?") + " / " + (j.model || "?");
     var it = j.iteration ? "iteration " + j.iteration + (j.iters ? "/" + j.iters : "") : "";
     $("dStage").textContent = [it, j.stage].filter(Boolean).join(" · ");
@@ -1410,7 +1442,9 @@
     if (isActive(j) && j.iters) { pr.hidden = false; pr.firstElementChild.style.width = Math.min(100, Math.round(100 * (j.iteration || 0) / j.iters)) + "%"; }
     else pr.hidden = true;
     $("dPauseBtn").hidden = (j.status !== "queued");
-    $("dResumeBtn").hidden = (j.status !== "paused");
+    $("dResumeBtn").hidden = (j.status !== "paused" && j.status !== "canceled");
+    $("dResumeBtn").textContent = j.status === "canceled" ? "Resume" : "Start";
+    renderCancelControl($("dCancel"), j, false);
     var nb = $("dNote");
     if (j.status_note) { nb.hidden = false; nb.textContent = j.status_note; } else { nb.hidden = true; nb.textContent = ""; }
     var eb = $("dError");
@@ -1437,12 +1471,114 @@
     await loadIterations(id, j);
     if (withLog) await loadLog(id, j);
   }
+  // ---------------- cancel ----------------
+  var cancelConfirm = {};   // job_id -> true while the inline confirmation is shown
+  var cancelTimers = {};
+  var cancelBusy = {};
+  var cancelErrors = {};
+  function cancelable(j) {
+    return !!j && state.canMutate && (j.status === "running" || j.status === "queued" || j.status === "paused");
+  }
+  function refreshCancelViews(jobId) {
+    if (state.route && state.route.page === "jobs") renderJobs();
+    if (state.route && state.route.page === "detail" && state.detail && (!jobId || state.detail.job_id === jobId)) {
+      renderCancelControl($("dCancel"), state.detail, false);
+    }
+  }
+  function armCancelConfirm(jobId) {
+    cancelConfirm[jobId] = true;
+    delete cancelErrors[jobId];
+    clearTimeout(cancelTimers[jobId]);
+    cancelTimers[jobId] = setTimeout(function () { delete cancelConfirm[jobId]; refreshCancelViews(jobId); }, 5000);
+    refreshCancelViews(jobId);
+    var btn = document.querySelector('[data-cancel-confirm="' + jobId + '"]');
+    if (btn) btn.focus();
+  }
+  function disarmCancelConfirm(jobId) {
+    delete cancelConfirm[jobId];
+    clearTimeout(cancelTimers[jobId]);
+    refreshCancelViews(jobId);
+  }
+  async function submitCancel(jobId) {
+    clearTimeout(cancelTimers[jobId]);
+    delete cancelConfirm[jobId];
+    cancelBusy[jobId] = true;
+    refreshCancelViews(jobId);
+    try {
+      var r = await apiFetch("/jobs/" + encodeURIComponent(jobId) + "/cancel", { method: "POST" });
+      var body = null;
+      try { body = await r.json(); } catch (e) { body = null; }
+      if (!r.ok) {
+        var det = body && body.detail;
+        cancelErrors[jobId] = typeof det === "string" && det ? det : "Cancel failed (HTTP " + r.status + ")";
+      } else if (body && body.job_id) {
+        onJobUpdate(body);
+      }
+      loadQueue();
+    } catch (e) {
+      cancelErrors[jobId] = "Cancel failed: " + (e && e.message ? e.message : e);
+    } finally {
+      delete cancelBusy[jobId];
+      refreshCancelViews(jobId);
+    }
+  }
+  function renderCancelControl(box, j, compact) {
+    if (!box) return;
+    box.replaceChildren();
+    if (!cancelable(j)) { box.hidden = true; return; }
+    box.hidden = false;
+    var id = j.job_id;
+    function mk(cls, text, title) {
+      var b = el("button", "jact " + cls, text);
+      b.type = "button";
+      if (title) b.title = title;
+      b.addEventListener("click", function (ev) { ev.preventDefault(); ev.stopPropagation(); });
+      return b;
+    }
+    if (j.status === "running" && j.stage === "canceling") {
+      var c = mk("canceling", "");
+      c.disabled = true;
+      c.appendChild(el("span", "spin"));
+      c.appendChild(document.createTextNode("Canceling\u2026"));
+      box.appendChild(c);
+      return;
+    }
+    if (cancelBusy[id]) {
+      var b0 = mk("canceling", "");
+      b0.disabled = true;
+      b0.appendChild(el("span", "spin"));
+      b0.appendChild(document.createTextNode("Canceling\u2026"));
+      box.appendChild(b0);
+      return;
+    }
+    if (cancelConfirm[id]) {
+      if (!compact) box.appendChild(el("span", "cq", "Cancel this job?"));
+      var yes = mk("cancel-confirm", "Confirm cancel", "Stop this job; finished iterations are kept");
+      yes.setAttribute("data-cancel-confirm", id);
+      yes.addEventListener("click", function () { submitCancel(id); });
+      var no = mk("cancel-keep", "Keep");
+      no.addEventListener("click", function () { disarmCancelConfirm(id); });
+      box.appendChild(yes);
+      box.appendChild(no);
+      return;
+    }
+    var b = mk("cancel", "Cancel", "Cancel this job (finished iterations are kept)");
+    b.setAttribute("aria-label", "Cancel job " + id.slice(0, 8));
+    b.addEventListener("click", function () { armCancelConfirm(id); });
+    box.appendChild(b);
+    if (cancelErrors[id]) box.appendChild(el("span", "cxl-msg", cancelErrors[id]));
+  }
+  document.addEventListener("keydown", function (e) {
+    if (e.key !== "Escape") return;
+    Object.keys(cancelConfirm).forEach(function (id) { disarmCancelConfirm(id); });
+  });
+
   // ---------------- refine ----------------
   var refineAdd = 1, refineBusy = false;
   function refineEligible(j) {
     if (!j || !state.canMutate) return false;
     if (j.status === "completed") return true;
-    return (j.status === "failed" || j.status === "paused") && (j.checkpoint_iteration || 0) >= 1;
+    return (j.status === "failed" || j.status === "paused" || j.status === "canceled") && (j.checkpoint_iteration || 0) >= 1;
   }
   function renderRefine(j) {
     var panel = $("refinePanel");
