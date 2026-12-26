@@ -1,5 +1,11 @@
 # Release Notes
 
+## v0.12.5 (2026-12-26)
+
+### Fixes
+
+- keep waiting for a free slot while healthy workers are busy (7bf44a7)
+
 ## v0.12.4 (2026-12-25)
 
 ### Fixes
