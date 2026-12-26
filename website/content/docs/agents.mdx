@@ -18,3 +18,4 @@ description: Machine-readable documentation, AGENTS.md, SKILL.md, and safety rul
 2. Use **only** canonical `SCULTA_GEN_*` environment variables (plus `SCULTA_BIN`, `SCULTA_REPO`, `SCULTA_REF` for upstream `sculta`, and standard provider API keys).
 3. When uploading a batch before workers connect, pass `paused=true` to `POST /jobs`, then call `POST /jobs/resume-all` once workers are online.
 4. Never log, print, commit, or write `SCULTA_GEN_AUTH_TOKEN`, `SCULTA_GEN_BRIDGE_TOKEN`, or API keys into job directories.
+5. To refine a specific part of a finished model, a human can use the **Inspector** tab on `/dashboard/jobs/{id}`: it writes the selected part's GLB node name, material, size, and center into the refinement comment sent to `POST /jobs/{id}/refine`. An agent can do the same by putting those part details in the `comment` field of that request.

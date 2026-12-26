@@ -211,6 +211,117 @@
   .swatches button:hover { transform: scale(1.1); }
   @media (max-width: 900px) { .studio { flex-direction: column; } .rigpanel { width: auto; flex-basis: auto; max-height: none; } .studio-stage { height: 480px; } }
 
+
+  /* ---- Inspector tab (DevTools-style 3D element inspector) ---- */
+  .insp { display: flex; gap: 12px; align-items: stretch; }
+  .insp-stage { position: relative; flex: 1 1 auto; min-width: 0; height: 760px; border-radius: 12px; overflow: hidden;
+    border: 1px solid var(--border); background: radial-gradient(ellipse at 50% 38%, #26304a 0%, #151b2a 42%, #0a0c12 100%); }
+  .insp-stage canvas { display: block; width: 100% !important; height: 100% !important; outline: none; }
+  .insp-stage canvas.picking { cursor: crosshair; }
+  .insp-stage .phbox { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; border: none; }
+  .insp-tools { position: absolute; left: 12px; top: 12px; z-index: 3; display: flex; gap: 4px; padding: 4px;
+    border-radius: 10px; background: rgba(16,20,30,.72); border: 1px solid rgba(255,255,255,.10); backdrop-filter: blur(10px);
+    box-shadow: 0 6px 18px rgba(0,0,0,.32); }
+  .insp-tools button { display: inline-flex; align-items: center; gap: 6px; border-radius: 7px; border: 1px solid transparent;
+    background: transparent; color: #c9d1df; padding: 5px 10px; font-size: 12px; white-space: nowrap; }
+  .insp-tools button:hover { background: rgba(255,255,255,.08); color: #fff; }
+  .insp-tools button.active { background: rgba(91,157,255,.24); color: #dbe8ff; border-color: rgba(91,157,255,.5); }
+  .insp-tools button svg { width: 14px; height: 14px; }
+  .insp-tools .sep { width: 1px; background: rgba(255,255,255,.12); margin: 3px 2px; }
+  .insp-tools button:focus-visible { outline: 2px solid rgba(91,157,255,.6); outline-offset: 1px; }
+  .insp-hint { position: absolute; right: 12px; top: 14px; z-index: 2; font-size: 11px; color: rgba(220,226,238,.55); pointer-events: none; }
+  .insp-crumb { position: absolute; left: 12px; bottom: 12px; z-index: 2; display: flex; flex-wrap: wrap; gap: 4px; max-width: calc(100% - 24px);
+    pointer-events: none; }
+  .insp-crumb span { font: 11.5px/1.3 ui-monospace, SFMono-Regular, Menlo, monospace; padding: 3px 7px; border-radius: 6px;
+    background: rgba(16,20,30,.72); border: 1px solid rgba(255,255,255,.10); color: #c9d1df; backdrop-filter: blur(8px); }
+  .insp-crumb span.leaf { color: #fff; border-color: rgba(91,157,255,.55); background: rgba(40,64,110,.78); }
+  .insp-crumb span.sep { background: none; border: none; padding: 3px 0; color: rgba(220,226,238,.45); }
+  .insp-tip { position: absolute; z-index: 4; pointer-events: none; display: flex; flex-direction: column; gap: 1px; padding: 5px 8px;
+    border-radius: 7px; background: rgba(12,16,26,.94); border: 1px solid rgba(91,157,255,.55); color: #fff;
+    box-shadow: 0 6px 18px rgba(0,0,0,.4); max-width: 280px; }
+  .insp-tip .tn { font: 600 12px/1.3 ui-monospace, SFMono-Regular, Menlo, monospace; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .insp-tip .tm { font-size: 11px; color: #a9b6cc; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .insp-side { flex: 0 0 360px; width: 360px; height: 760px; display: flex; flex-direction: column; overflow: hidden;
+    background: var(--panel2); border: 1px solid var(--border); border-radius: 12px; overflow-y: auto; }
+  .insp-head { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-bottom: 1px solid var(--border); }
+  .insp-head b { font-size: 12px; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
+  .insp-head .cnt { font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .insp-src { margin-left: auto; }
+  .insp-src button { min-width: 52px; padding: 3px 10px; font-size: 12px; }
+  .insp-filter { display: flex; gap: 6px; align-items: center; padding: 8px 12px; border-bottom: 1px solid var(--border); }
+  .insp-filter input { padding: 5px 9px; font-size: 12.5px; border-radius: 7px; }
+  .insp-filter button { padding: 4px 9px; font-size: 12px; white-space: nowrap; }
+  .insp-filter button.active { background: rgba(91,157,255,.22); color: #dbe8ff; border-color: rgba(91,157,255,.5); }
+  .insp-filter button:disabled { opacity: .45; cursor: default; }
+  .insp-tree { min-height: 120px; overflow: auto; padding: 6px 6px 8px; font-size: 12.5px; }
+  .insp-tree ul { list-style: none; margin: 0; padding: 0; }
+  .insp-tree ul ul { margin-left: 9px; padding-left: 7px; border-left: 1px solid rgba(255,255,255,.06); }
+  .insp-row { display: flex; align-items: center; gap: 4px; height: 24px; padding: 0 6px 0 2px; border-radius: 6px; cursor: default; color: var(--text); }
+  .insp-row:hover { background: rgba(255,255,255,.05); }
+  .insp-row.hov { background: rgba(91,157,255,.10); }
+  .insp-row.sel { background: rgba(91,157,255,.22); box-shadow: inset 0 0 0 1px rgba(91,157,255,.55); }
+  .insp-row.off > .nm, .insp-row.off > .ic { opacity: .42; }
+  .insp-row .tw { flex: 0 0 16px; width: 16px; height: 20px; padding: 0; border: 0; background: none; color: var(--muted); display: grid; place-items: center; border-radius: 4px; }
+  .insp-row .tw svg { width: 10px; height: 10px; transition: transform .12s; }
+  .insp-row .tw.open svg { transform: rotate(90deg); }
+  .insp-row .tw.none { visibility: hidden; }
+  .insp-row .ic { flex: 0 0 auto; width: 13px; height: 13px; color: #8fa3c4; }
+  .insp-row.grp > .ic { color: #c7a86a; }
+  .insp-row .nm { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace; cursor: pointer; }
+  .insp-row .nm mark { background: rgba(242,184,75,.35); color: inherit; border-radius: 2px; }
+  .insp-row .eye { flex: 0 0 auto; width: 22px; height: 20px; padding: 0; border: 0; background: none; color: var(--muted); display: grid; place-items: center; border-radius: 4px; opacity: 0; }
+  .insp-row:hover .eye, .insp-row .eye.off, .insp-row.sel .eye, .insp-row .eye:focus-visible { opacity: 1; }
+  .insp-row .eye:hover { color: var(--text); background: rgba(255,255,255,.08); }
+  .insp-row .eye svg { width: 14px; height: 14px; }
+  .insp-empty { padding: 14px 10px; color: var(--muted); font-size: 12.5px; text-align: center; }
+  .insp-lower { flex: 0 0 auto; border-top: 1px solid var(--border); }
+  .insp-tree { flex: 1 0 170px; }
+  .insp-sec { padding: 10px 12px 12px; }
+  .insp-sec + .insp-sec { border-top: 1px solid var(--border); }
+  .insp-sec h4 { margin: 0 0 8px; font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); font-weight: 600;
+    display: flex; align-items: center; gap: 6px; }
+  .insp-sec h4 .kind { margin-left: auto; text-transform: none; letter-spacing: 0; font-weight: 500; color: #a9b6cc; }
+  .insp-names { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+  .insp-pill { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; padding: 3px 8px; border-radius: 7px; cursor: pointer;
+    border: 1px solid var(--border); background: var(--bg); color: var(--text); font: 12px/1.3 ui-monospace, SFMono-Regular, Menlo, monospace; }
+  .insp-pill:hover { border-color: var(--accent); }
+  .insp-pill .k { color: var(--muted); font-family: system-ui, sans-serif; font-size: 11px; }
+  .insp-pill .v { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .insp-pill.copied { border-color: var(--ok); color: #8fe6bb; }
+  .insp-kv { display: grid; grid-template-columns: 78px 1fr; gap: 4px 10px; font-size: 12.5px; align-items: baseline; }
+  .insp-kv .k { color: var(--muted); }
+  .insp-kv .v { font-variant-numeric: tabular-nums; min-width: 0; overflow-wrap: anywhere; }
+  .insp-kv .v.mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+  .insp-swatch { display: inline-block; width: 12px; height: 12px; border-radius: 3px; border: 1px solid rgba(255,255,255,.25); vertical-align: -2px; margin-right: 6px; }
+  .insp-note { font-size: 12.5px; color: var(--muted); line-height: 1.45; }
+  .insp-chips { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; margin-bottom: 8px; min-height: 24px; }
+  .insp-chip { display: inline-flex; align-items: center; gap: 5px; max-width: 100%; padding: 2px 4px 2px 8px; border-radius: 999px;
+    border: 1px solid #2f4a78; background: #1d2a42; color: #cfe0ff; font: 12px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; }
+  .insp-chip .v { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 200px; }
+  .insp-chip button { width: 18px; height: 18px; padding: 0; border: 0; border-radius: 50%; background: transparent; color: #9fb6dc; display: grid; place-items: center; font-size: 13px; line-height: 1; }
+  .insp-chip button:hover { background: rgba(255,255,255,.12); color: #fff; }
+  .insp-add { padding: 2px 9px; font-size: 12px; border-radius: 999px; border-style: dashed; color: var(--muted); }
+  .insp-add:hover:not(:disabled) { color: var(--text); border-color: var(--accent); }
+  .insp-add:disabled { opacity: .45; cursor: default; }
+  .insp-refine textarea { display: block; min-height: 70px; padding: 8px 10px; font-size: 13px; line-height: 1.45; border-radius: 9px; }
+  .insp-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
+  .insp-actions .cnt { margin-left: auto; font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .insp-actions .cnt.warn { color: var(--warn); }
+  .insp-actions button.primary { padding: 6px 13px; font-size: 12.5px; border-radius: 8px; display: inline-flex; align-items: center; gap: 6px; }
+  .insp-actions button.primary .spin { width: 12px; height: 12px; border-radius: 50%; border: 2px solid rgba(255,255,255,.35);
+    border-top-color: #fff; animation: refine-spin .7s linear infinite; }
+  .insp-actions button.secondary { padding: 5px 11px; font-size: 12.5px; }
+  .insp-msg { margin-top: 8px; }
+  @media (max-width: 980px) {
+    .insp { flex-direction: column; }
+    .insp-stage { height: 460px; }
+    .insp-side { width: auto; flex-basis: auto; height: auto; max-height: none; }
+    .insp-tree { max-height: 300px; }
+    .insp-lower { max-height: none; overflow: visible; }
+    .insp-hint { display: none; }
+  }
+
   /* ---- cost & token breakdown ---- */
   .costbox { margin-top: 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--panel2); }
   .costbox > summary { cursor: pointer; padding: 9px 12px; font-size: 13px; font-weight: 600; display: flex; gap: 10px; align-items: center; }
@@ -470,6 +581,7 @@
         <div class="tabs" id="viewTabs">
           <button type="button" data-tab="compare" class="active">Input vs Render</button>
           <button type="button" data-tab="3d">3D Preview</button>
+          <button type="button" data-tab="inspect">Inspector</button>
           <button type="button" data-tab="iters">Iterations</button>
         </div>
 
@@ -490,6 +602,51 @@
           <div class="studio" id="studio">
             <div class="studio-stage" id="viewerHost"></div>
             <aside class="rigpanel" id="rigPanel" hidden aria-label="Rig controls"></aside>
+          </div>
+        </div>
+
+        <div id="tabInspect" hidden>
+          <div class="insp" id="inspRoot">
+            <div class="insp-stage" id="inspHost">
+              <div class="insp-tools" id="inspTools" role="toolbar" aria-label="Inspector tools">
+                <button type="button" id="inspPickBtn" class="active" aria-pressed="true" title="Inspect element: hover to preview, click to select (like DevTools)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 3l7 17 2.5-7.5L21 10z"/></svg><span>Inspect</span></button>
+                <span class="sep" aria-hidden="true"></span>
+                <button type="button" id="inspResetBtn" title="Frame the model again">Reset camera</button>
+                <button type="button" id="inspWireBtn" title="Toggle wireframe">Wireframe</button>
+              </div>
+              <div class="insp-hint">drag to orbit · scroll to zoom · right-drag to pan</div>
+              <div class="insp-tip" id="inspTip" hidden><span class="tn"></span><span class="tm"></span></div>
+              <div class="insp-crumb" id="inspCrumb" aria-live="polite"></div>
+            </div>
+            <aside class="insp-side" id="inspSide" aria-label="Inspector sidebar">
+              <div class="insp-head">
+                <b>Scene</b><span class="cnt" id="inspCount"></span>
+                <div class="seg insp-src" id="inspSrc" role="radiogroup" aria-label="GLB source" hidden>
+                  <button type="button" class="active" data-src="final" role="radio" aria-checked="true" title="model.glb after Blender post-processing">Final</button>
+                  <button type="button" data-src="raw" role="radio" aria-checked="false" title="model_raw.glb straight from sculta, with the original part names">Raw</button>
+                </div>
+              </div>
+              <div class="insp-filter">
+                <input type="search" id="inspSearch" placeholder="Filter parts…" aria-label="Filter parts by name" autocomplete="off" spellcheck="false">
+                <button type="button" id="inspSoloBtn" title="Show only the selected part" disabled>Solo</button>
+                <button type="button" id="inspShowAllBtn" title="Show every part again">Show all</button>
+              </div>
+              <div class="insp-tree" id="inspTree" role="tree" aria-label="Scene hierarchy"></div>
+              <div class="insp-lower">
+                <section class="insp-sec" id="inspDetails" aria-label="Selected element"></section>
+                <section class="insp-sec insp-refine" id="inspRefine" aria-label="Send selected parts to Refine" hidden>
+                  <h4>Refine selected parts</h4>
+                  <div class="insp-chips" id="inspChips"></div>
+                  <textarea id="inspComment" maxlength="4000" rows="3" aria-label="What to fix on the selected parts" placeholder="Describe what to fix on this layer/part…"></textarea>
+                  <div class="insp-actions">
+                    <button type="button" class="primary" id="inspSendBtn"><span class="bt">Send to Refine</span></button>
+                    <button type="button" class="secondary" id="inspFillBtn" title="Copy this part context into the Refine model box above to edit it first">Fill Refine box</button>
+                    <span class="cnt" id="inspRefineCount"></span>
+                  </div>
+                  <div class="refine-toast insp-msg" id="inspMsg" role="status" aria-live="polite" hidden></div>
+                </section>
+              </div>
+            </aside>
           </div>
         </div>
 
@@ -848,6 +1005,7 @@
     state.workerOnly = !!me && !canView;
     state.canMutate = !me || sc.indexOf("submit") >= 0 || sc.indexOf("admin") >= 0;
     if (state.detail && $("refinePanel")) renderRefine(state.detail);
+    if (state.detail && $("inspRefine")) renderInspRefineGate(state.detail);
     state.isAdmin = !me || sc.indexOf("admin") >= 0;
     document.body.classList.toggle("readonly", !state.canMutate);
     var tb = $("tokensBtn");
@@ -1406,6 +1564,10 @@
     $("dMissing").hidden = true; $("dBody").hidden = true;
     $("logPre").textContent = "loading…";
     setTab("compare");
+    insp.src = "final"; insp.targets = []; insp.key = "";
+    if ($("inspSearch")) $("inspSearch").value = "";
+    if ($("inspComment")) $("inspComment").value = "";
+    if ($("inspMsg")) inspMsg("", "");
   }
   function elapsedText(j) { return fmtDur(elapsed(j)) + (j.created_at ? " · " + fmtTime(j.created_at) : ""); }
   function setImg(imgId, phId, linkId, url, key) {
@@ -1467,6 +1629,7 @@
     renderExports(j, id);
     renderMetrics(j);
     if (state.tab === "3d") render3D(j);
+    if (state.tab === "inspect") renderInspector(j);
     renderRefine(j);
     await loadIterations(id, j);
     if (withLog) await loadLog(id, j);
@@ -1819,12 +1982,14 @@
     document.querySelectorAll("#viewTabs button").forEach(function (x) { x.classList.toggle("active", x.dataset.tab === tab); });
     $("tabCompare").hidden = tab !== "compare";
     $("tab3d").hidden = tab !== "3d";
+    $("tabInspect").hidden = tab !== "inspect";
     $("tabIters").hidden = tab !== "iters";
   }
   document.querySelectorAll("#viewTabs button").forEach(function (b) {
     b.addEventListener("click", function () {
       setTab(b.dataset.tab);
       if (state.tab === "3d" && state.detail) render3D(state.detail);
+      if (state.tab === "inspect" && state.detail) { insp.pick = true; syncInspPickUI(); renderInspector(state.detail); }
       if (state.tab === "iters") renderIterations();
     });
   });
@@ -1854,7 +2019,11 @@
       studio.state = "ready"; refreshStudio();
     }).catch(function () { clearTimeout(timer); studio.state = "failed"; refreshStudio(); });
   }
-  function refreshStudio() { if (state.detail && state.tab === "3d") render3D(state.detail, true); }
+  function refreshStudio() {
+    if (!state.detail) return;
+    if (state.tab === "3d") render3D(state.detail, true);
+    if (state.tab === "inspect") renderInspector(state.detail, true);
+  }
 
   function disposeStudioModel() {
     if (studio.model && studio.scene) {
@@ -2362,6 +2531,766 @@
       host.appendChild(el("div", "phbox", "Could not load model.glb."));
     });
   }
+
+  // ---------------- Inspector tab (DevTools-style 3D element inspector) ----------------
+  var insp = { renderer: null, scene: null, camera: null, controls: null, model: null, grid: null, raf: 0, ro: null,
+               key: "", loadingKey: "", jobId: null, src: "final", pick: true, wire: false, home: null,
+               selected: null, hovered: null, solo: null, collapsed: {}, targets: [], busy: false,
+               ray: null, ptr: null, down: null, tipAt: null, box: null, hoverBox: null, rows: new Map(), nodes: [] };
+  var INSP_SEL = 0x5b9dff, INSP_HOVER = 0x9cc4ff;
+  var SVG_CHEV = '<svg viewBox="0 0 10 10" aria-hidden="true"><path d="M3 1.5L7 5 3 8.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+  var SVG_EYE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>';
+  var SVG_EYE_OFF = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3l18 18"/><path d="M10.6 5.1A10.6 10.6 0 0 1 12 5c6.4 0 10 7 10 7a17.6 17.6 0 0 1-3.2 4.1M6.6 6.6C3.7 8.5 2 12 2 12s3.6 7 10 7a9.7 9.7 0 0 0 5.4-1.6"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/></svg>';
+  var SVG_MESH = '<svg class="ic" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" aria-hidden="true"><path d="M8 1.6l5.6 3.2v6.4L8 14.4 2.4 11.2V4.8z"/><path d="M2.4 4.8L8 8l5.6-3.2M8 8v6.4"/></svg>';
+  var SVG_GROUP = '<svg class="ic" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" aria-hidden="true"><path d="M1.8 4.2h4l1.3 1.6h7.1v7.4H1.8z"/></svg>';
+
+  function inspSrcInfo(j) {
+    var f = (j && j.files) || {};
+    var hasRaw = !!f["model_raw.glb"];
+    var src = insp.src === "raw" && hasRaw ? "raw" : "final";
+    return { src: src, hasRaw: hasRaw, url: src === "raw" ? f["model_raw.glb"] : f["model.glb"], name: src === "raw" ? "model_raw.glb" : "model.glb" };
+  }
+
+  function renderInspector(j, force) {
+    var host = $("inspHost"), info = inspSrcInfo(j);
+    $("inspSrc").hidden = !info.hasRaw;
+    document.querySelectorAll("#inspSrc button").forEach(function (b) {
+      var on = b.dataset.src === info.src; b.classList.toggle("active", on); b.setAttribute("aria-checked", on ? "true" : "false");
+    });
+    renderInspRefineGate(j);
+    var clearStage = function () {
+      host.querySelectorAll("canvas,.phbox").forEach(function (c) { c.remove(); });
+    };
+    if (!info.url) {
+      disposeInspModel(); clearStage();
+      host.appendChild(el("div", "phbox", "The GLB is not ready yet."));
+      insp.key = ""; renderInspTree(); renderInspDetails();
+      return;
+    }
+    if (studio.state === "idle") loadThree();
+    if (studio.state === "failed") {
+      clearStage();
+      var box = el("div", "phbox");
+      box.appendChild(document.createTextNode("Inspector unavailable (could not load Three.js from the CDN — offline?). "));
+      var a = el("a", null, "Download " + info.name); a.href = info.url; a.setAttribute("download", info.name);
+      box.appendChild(a);
+      host.appendChild(box); insp.key = "";
+      return;
+    }
+    if (studio.state !== "ready") { if (!host.querySelector(".phbox")) host.appendChild(el("div", "phbox", "Loading inspector…")); return; }
+    ensureInsp();
+    host.querySelectorAll(".phbox").forEach(function (c) { c.remove(); });
+    resizeInsp();
+    var key = j.job_id + "|" + info.src + "|" + info.url;
+    if (insp.key === key && (insp.model || insp.loadingKey === key)) return;
+    if (insp.jobId && insp.jobId !== j.job_id) { insp.targets = []; insp.src = info.src; $("inspComment").value = ""; inspMsg("", ""); }
+    insp.key = key; insp.loadingKey = key; insp.jobId = j.job_id;
+    disposeInspModel();
+    renderInspTree(); renderInspDetails(); renderInspChips();
+    var loader = new studio.GLTFLoader();
+    loader.load(authUrl(info.url), function (gltf) {
+      if (insp.key !== key) return;
+      insp.loadingKey = "";
+      var model = gltf.scene;
+      model.traverse(function (o) {
+        if (!o.isMesh) return;
+        o.castShadow = true; o.receiveShadow = true;
+        o.userData.__inspOwn = Array.isArray(o.material) ? o.material.slice() : o.material;
+      });
+      insp.model = model; insp.scene.add(model);
+      insp.collapsed = {}; insp.solo = null;
+      frameInsp();
+      applyInspWire();
+      renderInspTree(); renderInspDetails(); renderInspChips(); updateInspCrumb();
+    }, undefined, function () {
+      if (insp.key !== key) return;
+      insp.loadingKey = ""; insp.key = "";
+      host.appendChild(el("div", "phbox", "Could not load " + info.name + "."));
+    });
+  }
+
+  function disposeInspModel() {
+    clearInspSelection(true);
+    if (insp.model && insp.scene) {
+      insp.scene.remove(insp.model);
+      insp.model.traverse(function (o) {
+        if (o.geometry) o.geometry.dispose();
+        var own = o.userData && o.userData.__inspOwn;
+        (Array.isArray(own) ? own : (own ? [own] : [])).forEach(function (m) {
+          for (var k in m) { var v = m[k]; if (v && v.isTexture) v.dispose(); }
+          m.dispose();
+        });
+        if (o.userData && o.userData.__inspHl) o.userData.__inspHl.forEach(function (m) { if (m) m.dispose(); });
+      });
+    }
+    insp.model = null; insp.rows = new Map(); insp.nodes = [];
+    insp.targets = insp.targets.filter(function () { return false; });
+    updateInspCrumb();
+  }
+
+  function ensureInsp() {
+    var T = studio.T, host = $("inspHost");
+    if (insp.renderer) { if (insp.renderer.domElement.parentNode !== host) host.appendChild(insp.renderer.domElement); return; }
+    var renderer = new T.WebGLRenderer({ antialias: true, alpha: true });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.outputColorSpace = T.SRGBColorSpace;
+    renderer.toneMapping = T.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.05;
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = T.PCFSoftShadowMap;
+    host.appendChild(renderer.domElement);
+    var scene = new T.Scene();
+    var camera = new T.PerspectiveCamera(40, 1, 0.01, 1000);
+    var controls = new studio.OrbitControls(camera, renderer.domElement);
+    controls.enableDamping = true; controls.dampingFactor = 0.08;
+    scene.add(new T.HemisphereLight(0xdde6ff, 0x2a2620, 0.9));
+    var key = new T.DirectionalLight(0xfff1dc, 2.6); key.position.set(4, 7, 5); key.castShadow = true;
+    key.shadow.mapSize.set(2048, 2048); key.shadow.bias = -0.0005;
+    scene.add(key); scene.add(key.target);
+    var fill = new T.DirectionalLight(0xbcd2ff, 0.9); fill.position.set(-5, 3, 2); scene.add(fill);
+    var rim = new T.DirectionalLight(0x9fb8ff, 1.2); rim.position.set(-2, 5, -6); scene.add(rim);
+    if (studio.RoomEnvironment) {
+      try {
+        var pmrem = new T.PMREMGenerator(renderer);
+        scene.environment = pmrem.fromScene(new studio.RoomEnvironment(), 0.04).texture;
+        pmrem.dispose();
+      } catch (e) { /* plain lights still work */ }
+    }
+    insp.renderer = renderer; insp.scene = scene; insp.camera = camera; insp.controls = controls; insp.keyLight = key;
+    insp.ray = new T.Raycaster();
+    insp.box = new T.BoxHelper(new T.Object3D(), INSP_SEL);
+    insp.box.material.depthTest = false; insp.box.material.transparent = true; insp.box.material.opacity = 0.95;
+    insp.box.renderOrder = 10; insp.box.visible = false; scene.add(insp.box);
+    insp.hoverBox = new T.BoxHelper(new T.Object3D(), INSP_HOVER);
+    insp.hoverBox.material.depthTest = false; insp.hoverBox.material.transparent = true; insp.hoverBox.material.opacity = 0.55;
+    insp.hoverBox.renderOrder = 9; insp.hoverBox.visible = false; scene.add(insp.hoverBox);
+    insp.ro = new ResizeObserver(resizeInsp); insp.ro.observe(host);
+    var cv = renderer.domElement;
+    cv.addEventListener("pointermove", onInspPointerMove);
+    cv.addEventListener("pointerdown", function (e) { insp.down = { x: e.clientX, y: e.clientY, button: e.button }; hideInspTip(); });
+    cv.addEventListener("pointerup", onInspPointerUp);
+    cv.addEventListener("pointerleave", function () { setInspHover(null); hideInspTip(); });
+    syncInspPickUI();
+    startInspLoop();
+  }
+
+  function startInspLoop() {
+    if (insp.raf) return;
+    var loop = function () {
+      insp.raf = requestAnimationFrame(loop);
+      if (!insp.renderer || $("tabInspect").hidden || $("pageDetail").hidden) return;
+      insp.controls.update();
+      if (insp.box.visible && insp.selected) insp.box.update();
+      if (insp.hoverBox.visible && insp.hovered) insp.hoverBox.update();
+      insp.renderer.render(insp.scene, insp.camera);
+    };
+    insp.raf = requestAnimationFrame(loop);
+  }
+
+  function resizeInsp() {
+    if (!insp.renderer) return;
+    var host = $("inspHost"), w = host.clientWidth, h = host.clientHeight;
+    if (!w || !h) return;
+    insp.renderer.setSize(w, h, false);
+    insp.camera.aspect = w / h; insp.camera.updateProjectionMatrix();
+  }
+
+  function frameInsp() {
+    var T = studio.T;
+    var box = new T.Box3().setFromObject(insp.model);
+    if (box.isEmpty()) return;
+    var size = box.getSize(new T.Vector3()), center = box.getCenter(new T.Vector3());
+    var radius = Math.max(size.length() / 2, 0.01);
+    var fov = insp.camera.fov * Math.PI / 180;
+    var dist = radius / Math.sin(fov / 2) * 1.05;
+    var dir = new T.Vector3(1, 0.62, 1.15).normalize();
+    insp.home = { pos: center.clone().add(dir.multiplyScalar(dist)), target: center.clone() };
+    insp.camera.near = Math.max(dist / 500, 0.001); insp.camera.far = dist * 50; insp.camera.updateProjectionMatrix();
+    if (insp.grid) { insp.scene.remove(insp.grid); insp.grid.geometry.dispose(); insp.grid.material.dispose(); }
+    var span = Math.max(Math.max(size.x, size.z) * 7, radius * 8);
+    var grid = new T.GridHelper(span, 60, 0x3b465c, 0x262e3d);
+    grid.position.set(center.x, box.min.y - Math.max(radius * 0.0015, 1e-4), center.z);
+    grid.material.transparent = true; grid.material.opacity = 0.35; grid.material.depthWrite = false;
+    insp.grid = grid; insp.scene.add(grid);
+    var kl = insp.keyLight, r = radius;
+    kl.position.set(center.x + r * 2, center.y + r * 3.2, center.z + r * 2.2); kl.target.position.copy(center);
+    var sc = r * 2.2; kl.shadow.camera.left = -sc; kl.shadow.camera.right = sc; kl.shadow.camera.top = sc; kl.shadow.camera.bottom = -sc;
+    kl.shadow.camera.far = r * 12; kl.shadow.camera.updateProjectionMatrix();
+    resetInspCamera();
+  }
+  function resetInspCamera() {
+    if (!insp.home || !insp.controls) return;
+    insp.camera.position.copy(insp.home.pos);
+    insp.controls.target.copy(insp.home.target);
+    insp.controls.update();
+  }
+
+  // ---------- highlight materials (clones; originals are never mutated) ----------
+  function inspMeshes(obj) { var out = []; if (obj) obj.traverse(function (o) { if (o.isMesh) out.push(o); }); return out; }
+  function inspCloneMat(m, kind) {
+    var c = m.clone();
+    var col = new studio.T.Color(kind === "sel" ? INSP_SEL : INSP_HOVER);
+    if (c.emissive) {
+      c.emissive = c.emissive.clone().lerp(col, kind === "sel" ? 0.85 : 0.6);
+      c.emissiveIntensity = Math.max(c.emissiveIntensity || 0, kind === "sel" ? 0.55 : 0.3);
+    } else if (c.color) {
+      c.color = c.color.clone().lerp(col, kind === "sel" ? 0.5 : 0.3);
+    }
+    if (insp.wire) c.wireframe = true;
+    return c;
+  }
+  function inspHighlight(obj, kind) {
+    inspMeshes(obj).forEach(function (m) {
+      var own = m.userData.__inspOwn;
+      if (m.userData.__inspHl) m.userData.__inspHl.forEach(function (x) { if (x) x.dispose(); });
+      var hl = Array.isArray(own) ? own.map(function (x) { return inspCloneMat(x, kind); }) : inspCloneMat(own, kind);
+      m.userData.__inspHl = Array.isArray(hl) ? hl : [hl];
+      m.userData.__inspHlKind = kind;
+      m.material = hl;
+    });
+  }
+  function inspUnhighlight(obj) {
+    inspMeshes(obj).forEach(function (m) {
+      if (m.userData.__inspOwn !== undefined) m.material = m.userData.__inspOwn;
+      if (m.userData.__inspHl) m.userData.__inspHl.forEach(function (x) { if (x) x.dispose(); });
+      delete m.userData.__inspHl; delete m.userData.__inspHlKind;
+    });
+  }
+  function applyInspWire() {
+    if (!insp.model) return;
+    insp.model.traverse(function (o) {
+      if (!o.isMesh) return;
+      var own = o.userData.__inspOwn;
+      (Array.isArray(own) ? own : [own]).forEach(function (m) { if (m) m.wireframe = insp.wire; });
+      (o.userData.__inspHl || []).forEach(function (m) { if (m) m.wireframe = insp.wire; });
+    });
+  }
+
+  // ---------- picking ----------
+  function inspVisibleChain(o) {
+    for (var p = o; p && p !== insp.model.parent; p = p.parent) if (!p.visible) return false;
+    return true;
+  }
+  function inspNodeOf(o) {
+    // Multi-primitive glTF meshes become a Group with child meshes; select the named node, not the primitive.
+    var p = o.parent;
+    if (p && p !== insp.model && !p.isMesh && p.name && p.children.length && p.children.every(function (c) { return c.isMesh; }) && !o.name) return p;
+    return o;
+  }
+  function inspRaycast(e) {
+    if (!insp.model || !insp.renderer) return null;
+    var rect = insp.renderer.domElement.getBoundingClientRect();
+    if (!rect.width || !rect.height) return null;
+    var T = studio.T;
+    var ndc = new T.Vector2(((e.clientX - rect.left) / rect.width) * 2 - 1, -((e.clientY - rect.top) / rect.height) * 2 + 1);
+    insp.ray.setFromCamera(ndc, insp.camera);
+    var hits = insp.ray.intersectObject(insp.model, true);
+    for (var i = 0; i < hits.length; i++) {
+      var o = hits[i].object;
+      if (!o.isMesh || !inspVisibleChain(o)) continue;
+      return inspNodeOf(o);
+    }
+    return null;
+  }
+  function onInspPointerMove(e) {
+    if (!insp.pick || e.buttons) { if (e.buttons) { setInspHover(null); hideInspTip(); } return; }
+    var hit = inspRaycast(e);
+    setInspHover(hit);
+    if (hit) showInspTip(hit, e); else hideInspTip();
+  }
+  function onInspPointerUp(e) {
+    var d = insp.down; insp.down = null;
+    if (!d || d.button !== 0 || !insp.pick) return;
+    if (Math.abs(e.clientX - d.x) > 4 || Math.abs(e.clientY - d.y) > 4) return;
+    var hit = inspRaycast(e);
+    selectInsp(hit, { scroll: true });
+  }
+  function setInspHover(obj) {
+    if (obj === insp.hovered) return;
+    if (insp.hovered && insp.hovered !== insp.selected) inspUnhighlight(insp.hovered);
+    var prevRow = insp.hovered && insp.rows.get(insp.hovered.uuid);
+    if (prevRow) prevRow.classList.remove("hov");
+    insp.hovered = obj;
+    if (obj && obj !== insp.selected) inspHighlight(obj, "hover");
+    var row = obj && insp.rows.get(obj.uuid);
+    if (row && obj !== insp.selected) row.classList.add("hov");
+    insp.hoverBox.visible = !!obj && obj !== insp.selected;
+    if (insp.hoverBox.visible) insp.hoverBox.setFromObject(obj);
+  }
+  function showInspTip(obj, e) {
+    var tip = $("inspTip"), host = $("inspHost");
+    var rect = host.getBoundingClientRect();
+    tip.querySelector(".tn").textContent = inspLabel(obj);
+    var mat = inspMaterialInfo(obj);
+    var sub = [];
+    if (obj.isMesh) sub.push("mesh"); else sub.push("group · " + inspMeshes(obj).length + " meshes");
+    if (mat && mat.name) sub.push(mat.name);
+    tip.querySelector(".tm").textContent = sub.join(" · ");
+    tip.hidden = false;
+    var x = e.clientX - rect.left + 14, y = e.clientY - rect.top + 16;
+    var tw = tip.offsetWidth, th = tip.offsetHeight;
+    if (x + tw > rect.width - 6) x = e.clientX - rect.left - tw - 12;
+    if (y + th > rect.height - 6) y = e.clientY - rect.top - th - 12;
+    tip.style.left = Math.max(4, x) + "px"; tip.style.top = Math.max(4, y) + "px";
+  }
+  function hideInspTip() { $("inspTip").hidden = true; }
+
+  function inspLabel(o) {
+    if (!o) return "";
+    if (o.name) return o.name;
+    var p = o.parent;
+    if (p && p.name && p !== insp.model) return p.name + " › " + (o.isMesh ? "mesh" : "node");
+    return o.isMesh ? "(unnamed mesh)" : "(unnamed node)";
+  }
+
+  function selectInsp(obj, opts) {
+    opts = opts || {};
+    if (insp.selected && insp.selected !== obj) inspUnhighlight(insp.selected);
+    if (insp.hovered && insp.hovered !== obj && insp.hovered !== insp.selected) inspUnhighlight(insp.hovered);
+    var prevRow = insp.selected && insp.rows.get(insp.selected.uuid);
+    if (prevRow) prevRow.classList.remove("sel");
+    insp.selected = obj || null;
+    if (insp.hovered === obj) insp.hovered = null;
+    if (obj) {
+      inspHighlight(obj, "sel");
+      insp.box.setFromObject(obj); insp.box.visible = true;
+      // Reveal the node in the tree: expand ancestors (and clear a filter that hides it).
+      var q = ($("inspSearch").value || "").trim();
+      if (q && inspLabel(obj).toLowerCase().indexOf(q.toLowerCase()) < 0 && !inspDescendantMatches(obj, q.toLowerCase())) { $("inspSearch").value = ""; }
+      for (var p = obj.parent; p && p !== insp.model; p = p.parent) delete insp.collapsed[p.uuid];
+      renderInspTree();
+      var row = insp.rows.get(obj.uuid);
+      if (row) { row.classList.add("sel"); if (opts.scroll !== false) row.scrollIntoView({ block: "nearest" }); }
+    } else {
+      insp.box.visible = false;
+      renderInspTree();
+    }
+    insp.hoverBox.visible = false;
+    renderInspDetails(); renderInspChips(); updateInspCrumb(); syncInspSoloBtn();
+  }
+  function clearInspSelection(silent) {
+    if (insp.selected) inspUnhighlight(insp.selected);
+    if (insp.hovered) inspUnhighlight(insp.hovered);
+    insp.selected = null; insp.hovered = null;
+    if (insp.box) insp.box.visible = false;
+    if (insp.hoverBox) insp.hoverBox.visible = false;
+    if (!silent) { renderInspTree(); renderInspDetails(); renderInspChips(); updateInspCrumb(); syncInspSoloBtn(); }
+  }
+  function inspDescendantMatches(obj, q) {
+    var found = false;
+    obj.traverse(function (o) { if (!found && o !== obj && inspLabel(o).toLowerCase().indexOf(q) >= 0) found = true; });
+    return found;
+  }
+
+  function updateInspCrumb() {
+    var box = $("inspCrumb"); box.replaceChildren();
+    var o = insp.selected; if (!o) return;
+    var chain = [];
+    for (var p = o; p && p !== insp.model; p = p.parent) chain.unshift(p);
+    chain.forEach(function (n, i) {
+      if (i) box.appendChild(el("span", "sep", "›"));
+      box.appendChild(el("span", n === o ? "leaf" : null, inspLabel(n)));
+    });
+  }
+
+  // ---------- visibility / solo ----------
+  function setInspVisible(obj, on) {
+    obj.visible = on;
+    if (on) { for (var p = obj.parent; p && p !== insp.model; p = p.parent) p.visible = true; }
+    if (insp.selected && !inspVisibleChain(insp.selected)) insp.box.visible = false;
+    else if (insp.selected) insp.box.visible = true;
+    renderInspTree();
+  }
+  function soloInsp(obj) {
+    if (!insp.model || !obj) return;
+    insp.solo = obj;
+    insp.model.traverse(function (o) { if (o !== insp.model) o.visible = false; });
+    obj.traverse(function (o) { o.visible = true; });
+    for (var p = obj.parent; p; p = p.parent) p.visible = true;
+    if (insp.selected) insp.box.visible = inspVisibleChain(insp.selected);
+    renderInspTree(); syncInspSoloBtn();
+  }
+  function showAllInsp() {
+    if (insp.model) insp.model.traverse(function (o) { o.visible = true; });
+    insp.solo = null;
+    if (insp.selected) insp.box.visible = true;
+    renderInspTree(); syncInspSoloBtn();
+  }
+  function syncInspSoloBtn() {
+    var b = $("inspSoloBtn");
+    b.disabled = !insp.selected;
+    var on = !!insp.solo && insp.solo === insp.selected;
+    b.classList.toggle("active", on);
+    b.textContent = on ? "Unsolo" : "Solo";
+  }
+
+  // ---------- hierarchy tree ----------
+  function inspTreeChildren(o) {
+    return o.children.filter(function (c) { return !c.isLight && !c.isCamera && c !== insp.box && c !== insp.hoverBox; });
+  }
+  function renderInspTree() {
+    var tree = $("inspTree");
+    tree.replaceChildren();
+    insp.rows = new Map();
+    var count = 0;
+    if (insp.model) insp.model.traverse(function (o) { if (o !== insp.model && o.isMesh) count++; });
+    $("inspCount").textContent = insp.model ? count + (count === 1 ? " mesh" : " meshes") : "";
+    if (!insp.model) { tree.appendChild(el("div", "insp-empty", insp.loadingKey ? "Loading model…" : "No model loaded.")); return; }
+    var q = ($("inspSearch").value || "").trim().toLowerCase();
+    var ul = el("ul"); ul.setAttribute("role", "group");
+    var shown = 0;
+    inspTreeChildren(insp.model).forEach(function (c) { shown += buildInspRow(c, ul, q, 1); });
+    if (!shown) { tree.appendChild(el("div", "insp-empty", q ? "No parts match “" + q + "”." : "The scene is empty.")); return; }
+    tree.appendChild(ul);
+    if (insp.selected) { var r = insp.rows.get(insp.selected.uuid); if (r) r.classList.add("sel"); }
+  }
+  function inspMatches(o, q) {
+    if (!q) return true;
+    if (inspLabel(o).toLowerCase().indexOf(q) >= 0) return true;
+    return inspTreeChildren(o).some(function (c) { return inspMatches(c, q); });
+  }
+  function buildInspRow(o, ul, q, depth) {
+    if (!inspMatches(o, q)) return 0;
+    var kids = inspTreeChildren(o);
+    var li = el("li"); li.setAttribute("role", "treeitem");
+    var row = el("div", "insp-row" + (kids.length ? " grp" : ""));
+    row.dataset.uuid = o.uuid;
+    if (!inspVisibleChain(o)) row.classList.add("off");
+    var open = q ? true : !insp.collapsed[o.uuid];
+    var tw = el("button", "tw" + (kids.length ? (open ? " open" : "") : " none")); tw.type = "button"; tw.tabIndex = -1;
+    tw.innerHTML = SVG_CHEV; tw.title = open ? "Collapse" : "Expand";
+    tw.addEventListener("click", function (e) {
+      e.stopPropagation();
+      if (insp.collapsed[o.uuid]) delete insp.collapsed[o.uuid]; else insp.collapsed[o.uuid] = true;
+      renderInspTree();
+    });
+    row.appendChild(tw);
+    var ic = el("span"); ic.innerHTML = kids.length && !o.isMesh ? SVG_GROUP : SVG_MESH; row.appendChild(ic.firstChild);
+    var nm = el("span", "nm");
+    var label = inspLabel(o);
+    if (q) {
+      var idx = label.toLowerCase().indexOf(q);
+      if (idx >= 0) {
+        nm.appendChild(document.createTextNode(label.slice(0, idx)));
+        nm.appendChild(el("mark", null, label.slice(idx, idx + q.length)));
+        nm.appendChild(document.createTextNode(label.slice(idx + q.length)));
+      } else nm.textContent = label;
+    } else nm.textContent = label;
+    nm.title = label;
+    row.appendChild(nm);
+    var eye = el("button", "eye" + (o.visible ? "" : " off")); eye.type = "button";
+    eye.innerHTML = o.visible ? SVG_EYE : SVG_EYE_OFF;
+    eye.title = o.visible ? "Hide " + label : "Show " + label;
+    eye.setAttribute("aria-label", eye.title);
+    eye.addEventListener("click", function (e) { e.stopPropagation(); setInspVisible(o, !o.visible); });
+    row.appendChild(eye);
+    row.addEventListener("click", function () { selectInsp(o, { scroll: false }); });
+    row.addEventListener("mouseenter", function () { if (insp.pick !== null && o !== insp.selected && inspVisibleChain(o)) { setInspHover(o); } });
+    row.addEventListener("mouseleave", function () { if (insp.hovered === o) setInspHover(null); });
+    li.appendChild(row);
+    insp.rows.set(o.uuid, row);
+    if (kids.length) {
+      li.setAttribute("aria-expanded", open ? "true" : "false");
+      if (open) {
+        var sub = el("ul"); sub.setAttribute("role", "group");
+        kids.forEach(function (c) { buildInspRow(c, sub, q, depth + 1); });
+        li.appendChild(sub);
+      }
+    }
+    ul.appendChild(li);
+    return 1;
+  }
+
+  // ---------- details card ----------
+  function inspMaterialInfo(obj) {
+    var meshes = inspMeshes(obj);
+    var mats = [];
+    meshes.forEach(function (m) {
+      var own = m.userData.__inspOwn !== undefined ? m.userData.__inspOwn : m.material;
+      (Array.isArray(own) ? own : [own]).forEach(function (x) { if (x && mats.indexOf(x) < 0) mats.push(x); });
+    });
+    if (!mats.length) return null;
+    var m0 = mats[0];
+    var hex = "";
+    if (m0.color) { var c = m0.color.clone(); hex = "#" + c.getHexString(studio.T.SRGBColorSpace); }
+    return { name: m0.name || "", hex: hex, roughness: m0.roughness, metalness: m0.metalness, count: mats.length,
+             transparent: !!m0.transparent, opacity: m0.opacity };
+  }
+  function inspGeomStats(obj) {
+    var tris = 0, verts = 0;
+    inspMeshes(obj).forEach(function (m) {
+      var g = m.geometry; if (!g) return;
+      var n = g.index ? g.index.count : (g.attributes.position ? g.attributes.position.count : 0);
+      var inst = m.isInstancedMesh ? m.count : 1;
+      tris += Math.floor(n / 3) * inst;
+      verts += (g.attributes.position ? g.attributes.position.count : 0) * inst;
+    });
+    return { tris: tris, verts: verts };
+  }
+  function fmtDim(v) {
+    var a = Math.abs(v);
+    if (a >= 100) return v.toFixed(1);
+    if (a >= 1) return v.toFixed(3);
+    return v.toFixed(4);
+  }
+  function inspBounds(obj) {
+    var T = studio.T;
+    obj.updateWorldMatrix(true, true);
+    var box = new T.Box3();
+    var any = false;
+    inspMeshes(obj).forEach(function (m) {
+      if (!m.geometry) return;
+      if (!m.geometry.boundingBox) m.geometry.computeBoundingBox();
+      var b = m.geometry.boundingBox.clone().applyMatrix4(m.matrixWorld);
+      box.union(b); any = true;
+    });
+    if (!any) box.setFromObject(obj);
+    if (box.isEmpty()) return null;
+    return { size: box.getSize(new T.Vector3()), center: box.getCenter(new T.Vector3()) };
+  }
+  function inspMeshName(obj) {
+    var meshes = inspMeshes(obj);
+    if (!meshes.length) return "";
+    var names = [];
+    meshes.forEach(function (m) {
+      var assoc = m.userData && m.userData.name;
+      var n = m.name || assoc || "";
+      if (n && names.indexOf(n) < 0) names.push(n);
+    });
+    return names.join(", ");
+  }
+  function inspPill(kind, value) {
+    var b = el("button", "insp-pill"); b.type = "button"; b.title = "Copy " + kind;
+    b.appendChild(el("span", "k", kind));
+    b.appendChild(el("span", "v", value));
+    b.addEventListener("click", function () {
+      copyText(value);
+      b.classList.add("copied"); setTimeout(function () { b.classList.remove("copied"); }, 900);
+    });
+    return b;
+  }
+  function renderInspDetails() {
+    var box = $("inspDetails"); box.replaceChildren();
+    var h = el("h4", null, "Selected element"); box.appendChild(h);
+    var o = insp.selected;
+    if (!o) { box.appendChild(el("div", "insp-note", insp.pick ? "Click a part in the 3D view or pick one in the scene tree." : "Turn on Inspect, then click a part in the 3D view, or pick one in the scene tree.")); return; }
+    var kind = o.isMesh ? "mesh" : (inspMeshes(o).length ? "group" : "node");
+    h.appendChild(el("span", "kind", kind));
+    var names = el("div", "insp-names");
+    names.appendChild(inspPill("node", o.name || inspLabel(o)));
+    var mn = inspMeshName(o);
+    if (mn && mn !== o.name) names.appendChild(inspPill("mesh", mn));
+    box.appendChild(names);
+    var kv = el("div", "insp-kv");
+    var add = function (k, v, cls) { kv.appendChild(el("span", "k", k)); var s = el("span", "v" + (cls ? " " + cls : "")); if (typeof v === "string") s.textContent = v; else if (v) s.appendChild(v); kv.appendChild(s); };
+    var mat = inspMaterialInfo(o);
+    if (mat) {
+      add("Material", (mat.name || "(unnamed)") + (mat.count > 1 ? " (+" + (mat.count - 1) + " more)" : ""), "mono");
+      if (mat.hex) {
+        var cw = el("span"); var sw = el("span", "insp-swatch"); sw.style.background = mat.hex; cw.appendChild(sw);
+        cw.appendChild(document.createTextNode(mat.hex)); cw.className = "mono"; add("Base color", cw);
+      }
+      if (typeof mat.roughness === "number") add("Roughness", mat.roughness.toFixed(2));
+      if (typeof mat.metalness === "number") add("Metalness", mat.metalness.toFixed(2));
+      if (mat.transparent) add("Opacity", (mat.opacity == null ? 1 : mat.opacity).toFixed(2));
+    } else add("Material", "—");
+    var b = inspBounds(o);
+    if (b) {
+      add("Size W×H×D", fmtDim(b.size.x) + " × " + fmtDim(b.size.y) + " × " + fmtDim(b.size.z), "mono");
+      add("Center", "(" + fmtDim(b.center.x) + ", " + fmtDim(b.center.y) + ", " + fmtDim(b.center.z) + ")", "mono");
+    }
+    var st = inspGeomStats(o);
+    add("Triangles", fmtNum(st.tris));
+    add("Vertices", fmtNum(st.verts));
+    if (!o.isMesh) add("Child meshes", String(inspMeshes(o).length));
+    add("Visible", inspVisibleChain(o) ? "yes" : "no");
+    box.appendChild(kv);
+  }
+
+  // ---------- refine integration ----------
+  function renderInspRefineGate(j) {
+    var sec = $("inspRefine");
+    sec.hidden = !refineEligible(j || state.detail);
+  }
+  function inspTargetList() {
+    var list = insp.targets.slice();
+    if (insp.selected && list.indexOf(insp.selected) < 0) list.push(insp.selected);
+    return list;
+  }
+  function renderInspChips() {
+    var box = $("inspChips"); box.replaceChildren();
+    var list = inspTargetList();
+    if (!list.length) box.appendChild(el("span", "insp-note", "Select a part to target it."));
+    list.forEach(function (o) {
+      var chip = el("span", "insp-chip");
+      var v = el("span", "v", inspLabel(o)); v.title = inspLabel(o);
+      chip.appendChild(v);
+      var x = el("button", null, "×"); x.type = "button"; x.title = "Remove " + inspLabel(o); x.setAttribute("aria-label", x.title);
+      x.addEventListener("click", function () {
+        insp.targets = insp.targets.filter(function (t) { return t !== o; });
+        if (insp.selected === o) selectInsp(null);
+        else renderInspChips();
+      });
+      chip.appendChild(x);
+      box.appendChild(chip);
+    });
+    var add = el("button", "insp-add", "+ Add part"); add.type = "button";
+    var canAdd = !!insp.selected && insp.targets.indexOf(insp.selected) < 0;
+    add.disabled = !canAdd;
+    add.title = "Pin the selected part, then select another part to target several parts";
+    add.addEventListener("click", function () {
+      if (insp.selected && insp.targets.indexOf(insp.selected) < 0) insp.targets.push(insp.selected);
+      renderInspChips(); updateInspCount();
+    });
+    box.appendChild(add);
+    updateInspCount();
+  }
+  function inspPartBlock(o, i) {
+    var lines = [];
+    lines.push((i + 1) + ". Part: " + inspLabel(o) + (insp.src === "raw" ? " (from model_raw.glb)" : ""));
+    var mn = inspMeshName(o);
+    if (mn && mn !== o.name) lines.push("   Mesh: " + mn);
+    var path = [];
+    for (var p = o.parent; p && p !== insp.model; p = p.parent) path.unshift(inspLabel(p));
+    if (path.length) lines.push("   Path: " + path.join(" / ") + " / " + inspLabel(o));
+    var mat = inspMaterialInfo(o);
+    if (mat) {
+      var ms = "   Material: " + (mat.name || "(unnamed)");
+      if (mat.hex) ms += ", base color " + mat.hex;
+      if (typeof mat.roughness === "number") ms += ", roughness " + mat.roughness.toFixed(2);
+      if (typeof mat.metalness === "number") ms += ", metalness " + mat.metalness.toFixed(2);
+      lines.push(ms);
+    }
+    var b = inspBounds(o);
+    if (b) {
+      lines.push("   Size (W × H × D, glTF Y-up world units): " + fmtDim(b.size.x) + " × " + fmtDim(b.size.y) + " × " + fmtDim(b.size.z));
+      lines.push("   Center (x, y, z): (" + fmtDim(b.center.x) + ", " + fmtDim(b.center.y) + ", " + fmtDim(b.center.z) + ")");
+    }
+    return lines.join("\n");
+  }
+  function buildInspRefineText() {
+    var list = inspTargetList();
+    var comment = ($("inspComment").value || "").trim();
+    var parts = [];
+    if (list.length) {
+      parts.push("Target " + (list.length === 1 ? "part" : "parts") + " selected in the 3D Inspector:");
+      list.forEach(function (o, i) { parts.push(inspPartBlock(o, i)); });
+    }
+    if (comment) parts.push((list.length ? "Requested change: " : "") + comment);
+    return parts.join("\n");
+  }
+  function updateInspCount() {
+    var n = buildInspRefineText().length, c = $("inspRefineCount");
+    c.textContent = n + " / 4000";
+    c.classList.toggle("warn", n > 3800);
+  }
+  function inspMsg(text, cls) {
+    var m = $("inspMsg");
+    m.textContent = text || "";
+    m.className = "refine-toast insp-msg" + (cls ? " " + cls : "");
+    m.hidden = !text;
+    if (text) m.scrollIntoView({ block: "nearest" });
+  }
+  function validateInspRefine() {
+    var j = state.detail;
+    if (!j || !refineEligible(j)) return null;
+    if (!inspTargetList().length) { inspMsg("Select at least one part to target.", "err"); return null; }
+    if (!($("inspComment").value || "").trim()) { inspMsg("Describe what to fix on the selected part(s).", "err"); $("inspComment").focus(); return null; }
+    var text = buildInspRefineText();
+    if (text.length > 4000) { inspMsg("The refinement text is " + text.length + " characters; the limit is 4000. Shorten the comment or target fewer parts.", "err"); return null; }
+    return text;
+  }
+  $("inspComment").addEventListener("input", function () { updateInspCount(); if (!$("inspMsg").hidden) inspMsg("", ""); });
+  $("inspComment").addEventListener("keydown", function (e) {
+    if ((e.metaKey || e.ctrlKey) && e.key === "Enter") { e.preventDefault(); sendInspRefine(); }
+  });
+  $("inspFillBtn").addEventListener("click", function () {
+    var text = validateInspRefine();
+    if (!text) return;
+    var ta = $("refineComment");
+    var cur = (ta.value || "").trim();
+    var next = cur ? cur + "\n\n" + text : text;
+    if (next.length > 4000) { inspMsg("The Refine box plus this context exceeds 4000 characters.", "err"); return; }
+    ta.value = next;
+    refineCount();
+    var panel = $("refinePanel");
+    panel.scrollIntoView({ behavior: "smooth", block: "center" });
+    setTimeout(function () { ta.focus({ preventScroll: true }); }, 350);
+    inspMsg("Copied to the Refine model box above.", "ok");
+  });
+  $("inspSendBtn").addEventListener("click", function () { sendInspRefine(); });
+  async function sendInspRefine() {
+    var j = state.detail;
+    if (!j || insp.busy || refineBusy) return;
+    var text = validateInspRefine();
+    if (!text) return;
+    insp.busy = true;
+    var btn = $("inspSendBtn");
+    btn.disabled = true; btn.replaceChildren(el("span", "spin"), el("span", "bt", "Queueing…"));
+    $("inspComment").readOnly = true;
+    inspMsg("", "");
+    try {
+      var r = await apiFetch("/jobs/" + encodeURIComponent(j.job_id) + "/refine", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ comment: text, add_iters: refineAdd })
+      });
+      var body = null;
+      try { body = await r.json(); } catch (e) { body = null; }
+      if (!r.ok) {
+        var det = body && body.detail;
+        if (Array.isArray(det)) det = det.map(function (x) { return x.msg || ""; }).filter(Boolean).join("; ");
+        inspMsg(typeof det === "string" && det ? det : "Refine failed (HTTP " + r.status + ")", "err");
+        return;
+      }
+      $("inspComment").value = "";
+      insp.targets = [];
+      renderInspChips();
+      inspMsg("Queued " + refineAdd + " extra iteration" + (refineAdd > 1 ? "s" : "") + " with the selected part context. Progress appears live above.", "ok");
+      if (body && body.job_id) { onJobUpdate(body); await loadLog(body.job_id, body); }
+      loadQueue();
+    } catch (e) {
+      inspMsg("Refine failed: " + (e && e.message ? e.message : e), "err");
+    } finally {
+      insp.busy = false;
+      btn.disabled = false; btn.replaceChildren(el("span", "bt", "Send to Refine"));
+      $("inspComment").readOnly = false;
+    }
+  }
+
+  // ---------- toolbar & sidebar controls ----------
+  function syncInspPickUI() {
+    var b = $("inspPickBtn");
+    b.classList.toggle("active", insp.pick);
+    b.setAttribute("aria-pressed", insp.pick ? "true" : "false");
+    if (insp.renderer) insp.renderer.domElement.classList.toggle("picking", insp.pick);
+  }
+  $("inspPickBtn").addEventListener("click", function () {
+    insp.pick = !insp.pick; syncInspPickUI();
+    if (!insp.pick) { setInspHover(null); hideInspTip(); }
+  });
+  $("inspResetBtn").addEventListener("click", function () { resetInspCamera(); });
+  $("inspWireBtn").addEventListener("click", function () {
+    insp.wire = !insp.wire; $("inspWireBtn").classList.toggle("active", insp.wire); applyInspWire();
+  });
+  $("inspSearch").addEventListener("input", function () { renderInspTree(); });
+  $("inspSoloBtn").addEventListener("click", function () {
+    if (!insp.selected) return;
+    if (insp.solo === insp.selected) showAllInsp(); else soloInsp(insp.selected);
+  });
+  $("inspShowAllBtn").addEventListener("click", function () { showAllInsp(); });
+  document.querySelectorAll("#inspSrc button").forEach(function (b) {
+    b.addEventListener("click", function () {
+      if (insp.src === b.dataset.src) return;
+      insp.src = b.dataset.src;
+      if (state.detail) renderInspector(state.detail);
+    });
+  });
+  document.addEventListener("keydown", function (e) {
+    if (e.key !== "Escape" || state.tab !== "inspect" || !insp.selected) return;
+    var t = e.target;
+    if (t && (t.tagName === "TEXTAREA" || t.tagName === "INPUT")) return;
+    selectInsp(null);
+  });
 
   // Iterations
   async function loadIterations(id, j) {

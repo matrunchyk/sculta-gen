@@ -292,6 +292,8 @@ Practical, copy-pasteable setups ranging from a single quick render to a multi-f
     Open the job at `/dashboard/jobs/{id}`, write the change in the **Refine model** panel (for example `steering wheel must be controllable as a separate named part`), pick **+1**, **+2**, or **+3**, and click **Refine**. You can also call `POST /jobs/{id}/refine` with `{"comment": "...", "add_iters": 1}` using a `submit` or `admin` token.
 
     Finished iterations are restored from checkpoints, so only the new iteration calls the model. The comment is injected as a high-priority `## User Refinement Request`. For controllable parts, the model is told to create a separate named part with its pivot on the rotation axis, so Three.js can animate it. Refinement works on `completed` jobs, and on `failed` or `paused` jobs that have at least one finished iteration. A `running` or `queued` job returns `409`.
+
+    To point at a specific layer or part, open the **Inspector** tab on the same page, click the part in the 3D view (or in the scene tree), describe the fix under **Refine selected parts**, and click **Send to Refine**. The refinement comment then includes the part's exact GLB node name, material, size, and center, so the model does not have to guess which part you mean. **Fill Refine box** puts the same context into the **Refine model** panel if you want to edit it first.
   </Accordion>
 
   <Accordion title="Why does a finished job still show 'interrupted by server restart'?">
