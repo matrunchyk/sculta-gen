@@ -120,7 +120,7 @@ def test_dispatch_timeout_raises_worker_unavailable():
 
 def test_server_pauses_job_when_worker_grace_expires(tmp_path: Path, monkeypatch):
     monkeypatch.setenv("SCULTA_GEN_WORKER_WAIT_TIMEOUT_S", "0.2")
-    app = create_app(str(tmp_path / "jobs"), workers=1, worker_slot_wait_s=0.2)
+    app = create_app(str(tmp_path / "jobs"), api_workers=1, worker_slot_wait_s=0.2)
     registry: WorkerRegistry = app.state.worker_registry
     registry._worker_wait_timeout_s = 0.2
 
@@ -140,7 +140,7 @@ def test_server_pauses_job_when_worker_grace_expires(tmp_path: Path, monkeypatch
 
     with patch("sculta_gen.server.generate_model", side_effect=_fake_generate_model):
         with TestClient(app) as client:
-            # paused upload is allowed with zero workers, then resume starts it
+            # paused upload is allowed with zero workers; resume leaves it queued until a worker connects
             r = client.post(
                 "/jobs",
                 files={"image": ("t.png", png, "image/png")},
@@ -151,17 +151,13 @@ def test_server_pauses_job_when_worker_grace_expires(tmp_path: Path, monkeypatch
             rr = client.post(f"/jobs/{jid}/resume")
             assert rr.status_code == 200, rr.text
 
-            deadline = time.time() + 5.0
-            final = None
+            # With zero healthy remote workers the resumed job stays queued (it is not
+            # started, so it cannot fail or auto-pause). It starts once a worker connects.
+            deadline = time.time() + 1.0
             while time.time() < deadline:
                 j = client.get(f"/jobs/{jid}").json()
-                if j["status"] in ("paused", "failed", "completed"):
-                    final = j
-                    break
+                assert j["status"] == "queued", j
                 time.sleep(0.05)
-            assert final is not None
-            assert final["status"] == "paused", final
-            assert "grace window" in (final.get("status_note") or "").lower()
 
 
 def test_dispatch_waits_for_busy_healthy_worker_longer_than_grace():

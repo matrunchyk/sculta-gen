@@ -191,10 +191,10 @@ def test_server_health_detects_canonical_openai_base_url(monkeypatch, tmp_path):
     from fastapi.testclient import TestClient
     from sculta_gen.server import create_app
     monkeypatch.setenv("SCULTA_OPENAI_BASE_URL", "http://legacy.local/v1")
-    c = TestClient(create_app(str(tmp_path / "jobs0"), workers=1))
+    c = TestClient(create_app(str(tmp_path / "jobs0"), api_workers=1))
     assert c.get("/health").json()["providers_configured"].get("openai-compat") is not True
     monkeypatch.setenv("SCULTA_GEN_OPENAI_BASE_URL", "http://canon.local/v1")
-    c = TestClient(create_app(str(tmp_path / "jobs"), workers=1))
+    c = TestClient(create_app(str(tmp_path / "jobs"), api_workers=1))
     assert c.get("/health").json()["providers_configured"].get("openai-compat") is True
 
 

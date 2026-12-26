@@ -126,7 +126,7 @@ def test_run_cli_backend_respects_cancel_event():
 # ---------------- 2. Server auth token ----------------
 
 def test_server_auth_token_open_by_default(tmp_path: Path):
-    app = create_app(str(tmp_path / "jobs"), workers=1, dashboard=True, auth_token="")
+    app = create_app(str(tmp_path / "jobs"), api_workers=1, dashboard=True, auth_token="")
     with TestClient(app) as client:
         h = client.get("/health")
         assert h.status_code == 200
@@ -139,7 +139,7 @@ def test_server_auth_token_open_by_default(tmp_path: Path):
 
 def test_server_auth_token_enforced_http_and_ws(tmp_path: Path):
     secret = "super-secret-token-xyz-9876"
-    app = create_app(str(tmp_path / "jobs"), workers=1, dashboard=True, auth_token=secret)
+    app = create_app(str(tmp_path / "jobs"), api_workers=1, dashboard=True, auth_token=secret)
     with TestClient(app) as client:
         # /health stays public but only reports liveness without a valid token; /dashboard stays public
         h = client.get("/health")
@@ -180,7 +180,7 @@ def test_server_auth_token_enforced_http_and_ws(tmp_path: Path):
 
 def test_server_auth_token_from_env(tmp_path: Path, monkeypatch):
     monkeypatch.setenv("SCULTA_GEN_AUTH_TOKEN", "env-token-123456")
-    app = create_app(str(tmp_path / "jobs"), workers=1)
+    app = create_app(str(tmp_path / "jobs"), api_workers=1)
     with TestClient(app) as client:
         assert client.get("/health").json() == {"status": "ok"}
         assert client.get("/health", headers={"Authorization": "Bearer env-token-123456"}).json()["auth_required"] is True
@@ -265,7 +265,7 @@ def _stop_real_worker(t: threading.Thread, holder: dict):
 def test_worker_streaming_and_per_worker_429_failover(tmp_path: Path):
     import httpx
 
-    app = create_app(str(tmp_path / "jobs"), workers=1, worker_cooldown_s=120.0, worker_slot_wait_s=5.0)
+    app = create_app(str(tmp_path / "jobs"), api_workers=1, worker_cooldown_s=120.0, worker_slot_wait_s=5.0)
     registry: WorkerRegistry = app.state.worker_registry
     calls: list[str] = []
 
@@ -352,7 +352,7 @@ def test_worker_all_rate_limited_auto_pauses_queue(tmp_path: Path, monkeypatch):
     import httpx
 
     monkeypatch.setenv("SCULTA_GEN_AUTO_PAUSE_ON_RATE_LIMIT", "true")
-    app = create_app(str(tmp_path / "jobs"), workers=1, worker_cooldown_s=120.0, worker_slot_wait_s=0.5)
+    app = create_app(str(tmp_path / "jobs"), api_workers=1, worker_cooldown_s=120.0, worker_slot_wait_s=0.5)
     registry: WorkerRegistry = app.state.worker_registry
 
     def handler_rl(model, messages, *, system=None, on_chunk=None):
@@ -402,7 +402,7 @@ def test_worker_all_rate_limited_auto_pauses_queue(tmp_path: Path, monkeypatch):
 
 def test_worker_client_end_to_end_real_websocket(tmp_path: Path):
     token = "e2e-secret-token-7788"
-    app = create_app(str(tmp_path / "jobs"), workers=1, auth_token=token, worker_slot_wait_s=5.0)
+    app = create_app(str(tmp_path / "jobs"), api_workers=1, auth_token=token, worker_slot_wait_s=5.0)
     registry: WorkerRegistry = app.state.worker_registry
     logs: list[str] = []
 

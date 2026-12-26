@@ -120,7 +120,7 @@ def test_worker_provider_without_workers_raises_clear_error():
 def test_worker_provider_real_websocket_round_trip_with_pipeline_messages(tmp_path: Path):
     ref = _png(tmp_path / "input_normalized.png", (10, 200, 10))
     sheet = _png(tmp_path / "sheet.png", (10, 10, 200))
-    app = create_app(str(tmp_path / "jobs"), workers=1, worker_slot_wait_s=5.0)
+    app = create_app(str(tmp_path / "jobs"), api_workers=1, worker_slot_wait_s=5.0)
     registry: WorkerRegistry = app.state.worker_registry
     received: dict = {}
     reply = FENCE + "python\npass\n" + FENCE

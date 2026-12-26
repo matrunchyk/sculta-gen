@@ -138,7 +138,7 @@ def test_store_last_used_is_throttled(tmp_path: Path):
 def test_jobs_dir_scan_ignores_tokens_file(tmp_path: Path, monkeypatch):
     monkeypatch.delenv("SCULTA_GEN_TOKENS_FILE", raising=False)
     jobs = tmp_path / "jobs"
-    app = create_app(str(jobs), workers=1, auth_token=ROOT)
+    app = create_app(str(jobs), api_workers=1, auth_token=ROOT)
     with TestClient(app) as client:
         _mk(client, "w", ["worker"])
         assert (jobs / "tokens.json").is_file()
@@ -151,7 +151,7 @@ def test_jobs_dir_scan_ignores_tokens_file(tmp_path: Path, monkeypatch):
 def test_tokens_file_override_env(tmp_path: Path, monkeypatch):
     custom = tmp_path / "elsewhere" / "tok.json"
     monkeypatch.setenv("SCULTA_GEN_TOKENS_FILE", str(custom))
-    app = create_app(str(tmp_path / "jobs"), workers=1, auth_token=ROOT)
+    app = create_app(str(tmp_path / "jobs"), api_workers=1, auth_token=ROOT)
     with TestClient(app) as client:
         _mk(client, "w", ["worker"])
     assert custom.is_file()
@@ -163,7 +163,7 @@ def test_tokens_file_override_env(tmp_path: Path, monkeypatch):
 @pytest.fixture()
 def secured(tmp_path: Path, monkeypatch):
     monkeypatch.delenv("SCULTA_GEN_TOKENS_FILE", raising=False)
-    app = create_app(str(tmp_path / "jobs"), workers=1, dashboard=True, auth_token=ROOT)
+    app = create_app(str(tmp_path / "jobs"), api_workers=1, dashboard=True, auth_token=ROOT)
     with TestClient(app) as client:
         toks = {}
         for scope in ("worker", "viewer", "submit", "admin"):
@@ -278,7 +278,7 @@ def test_expired_token_is_401(secured, tmp_path: Path):
 
 def test_open_mode_keeps_implicit_admin_but_honours_scoped_tokens(tmp_path: Path, monkeypatch):
     monkeypatch.delenv("SCULTA_GEN_TOKENS_FILE", raising=False)
-    app = create_app(str(tmp_path / "jobs"), workers=1, auth_token="")
+    app = create_app(str(tmp_path / "jobs"), api_workers=1, auth_token="")
     with TestClient(app) as client:
         assert client.get("/jobs").status_code == 200
         me = client.get("/auth/me").json()
@@ -372,7 +372,7 @@ def _start_client(url: str, token: str, logs: list[str], name: str = "friend"):
 
 def test_ws_worker_scoped_tokens_and_revocation_disconnects(tmp_path: Path, monkeypatch):
     monkeypatch.delenv("SCULTA_GEN_TOKENS_FILE", raising=False)
-    app = create_app(str(tmp_path / "jobs"), workers=1, auth_token=ROOT, worker_slot_wait_s=5.0)
+    app = create_app(str(tmp_path / "jobs"), api_workers=1, auth_token=ROOT, worker_slot_wait_s=5.0)
     registry = app.state.worker_registry
     with TestClient(app) as client:
         wrec, wtok = _mk(client, "friend-oleg", ["worker"])
@@ -425,7 +425,7 @@ def test_ws_worker_scoped_tokens_and_revocation_disconnects(tmp_path: Path, monk
 
 
 def test_ws_worker_root_token_still_works(tmp_path: Path):
-    app = create_app(str(tmp_path / "jobs"), workers=1, auth_token=ROOT)
+    app = create_app(str(tmp_path / "jobs"), api_workers=1, auth_token=ROOT)
     with TestClient(app) as client:
         with client.websocket_connect("/ws/worker", headers=_bearer(ROOT)) as ws:
             ws.send_json({"type": "register", "name": "rootw", "backends": ["codex"]})

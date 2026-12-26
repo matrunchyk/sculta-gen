@@ -362,7 +362,7 @@ def test_server_paused_pool_controls_and_no_secret_persisted(tmp_path, monkeypat
     from sculta_gen.server import create_app
 
     jobs_root = str(tmp_path / "jobs")
-    with TestClient(create_app(jobs_root, workers=1, dashboard=True)) as c:
+    with TestClient(create_app(jobs_root, api_workers=1, dashboard=True)) as c:
         # Submit two paused jobs
         jids = []
         for _ in range(2):
@@ -416,7 +416,7 @@ def test_server_persistence_across_restart(tmp_path, monkeypatch, png_path):
 
     jobs_root = str(tmp_path / "jobs")
     # First instance: pause queue, create one paused job and one queued job
-    with TestClient(create_app(jobs_root, workers=1)) as c1:
+    with TestClient(create_app(jobs_root, api_workers=1)) as c1:
         c1.post("/queue/pause")
         with open(png_path, "rb") as f:
             j_paused = c1.post("/jobs", files={"image": ("a.png", f, "image/png")},
@@ -430,7 +430,7 @@ def test_server_persistence_across_restart(tmp_path, monkeypatch, png_path):
         "sculta_gen.server.generate_model",
         lambda img, opts, progress=None, log=None: {"status": "completed", "final_iteration": 1, "glb": {"faces": 5}},
     )
-    with TestClient(create_app(jobs_root, workers=1)) as c2:
+    with TestClient(create_app(jobs_root, api_workers=1)) as c2:
         assert c2.get("/health").json()["queue_paused"] is True
         assert c2.get(f"/jobs/{j_paused}").json()["status"] == "paused"
         assert c2.get(f"/jobs/{j_queued}").json()["status"] == "queued"
@@ -451,7 +451,7 @@ def test_server_auto_pause_on_rate_limit(tmp_path, monkeypatch, png_path):
     from sculta_gen.server import create_app
 
     jobs_root = str(tmp_path / "jobs")
-    with TestClient(create_app(jobs_root, workers=1)) as c:
+    with TestClient(create_app(jobs_root, api_workers=1)) as c:
         with open(png_path, "rb") as f:
             jid = c.post("/jobs", files={"image": ("rl.png", f, "image/png")},
                          data={"provider": "openai", "model": "m"}).json()["job_id"]

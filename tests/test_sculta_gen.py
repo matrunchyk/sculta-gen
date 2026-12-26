@@ -525,7 +525,7 @@ def test_dashboard_routes_enabled(tmp_path, monkeypatch):
             assert r.headers["content-type"].startswith("text/html")
             assert "<title>sculta-gen dashboard</title>" in r.text
         h = c.get("/health").json()
-        assert h["dashboard"] is True and h["workers"] == 2 and h["version"] == sculta_gen.__version__
+        assert h["dashboard"] is True and h["api_workers"] == 2 and h["version"] == sculta_gen.__version__
 
 
 def _mkiters(jobs, jid):

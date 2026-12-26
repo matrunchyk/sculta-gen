@@ -34,7 +34,7 @@ def test_paused_job_exposes_uploaded_input_preview(tmp_path: Path, monkeypatch):
     monkeypatch.setenv("OPENAI_API_KEY", "x")
     png = _img_bytes("PNG")
     jpg = _img_bytes("JPEG", (10, 200, 10))
-    with TestClient(create_app(str(jobs_root), workers=1)) as c:
+    with TestClient(create_app(str(jobs_root), api_workers=1)) as c:
         pid = _upload_paused(c, "chair.png", png, "image/png")
         jid = _upload_paused(c, "table.jpg", jpg, "image/jpeg")
         for job_id, data, mime, saved in ((pid, png, "image/png", "input.png"), (jid, jpg, "image/jpeg", "input.jpg")):
@@ -61,7 +61,7 @@ def test_queued_job_exposes_uploaded_input_preview(tmp_path: Path, monkeypatch):
     jobs_root = tmp_path / "jobs"
     monkeypatch.setenv("OPENAI_API_KEY", "x")
     png = _img_bytes("PNG")
-    with TestClient(create_app(str(jobs_root), workers=1)) as c:
+    with TestClient(create_app(str(jobs_root), api_workers=1)) as c:
         # Keep the queue paused so the job stays queued and never starts.
         assert c.post("/queue/pause", json={"reason": "test"}).status_code == 200
         r = c.post("/jobs", files={"image": ("a.png", png, "image/png")},
@@ -79,7 +79,7 @@ def test_input_endpoint_prefers_normalized_image(tmp_path: Path, monkeypatch):
     monkeypatch.setenv("OPENAI_API_KEY", "x")
     original = _img_bytes("PNG", (1, 2, 3))
     normalized = _img_bytes("PNG", (250, 250, 250))
-    with TestClient(create_app(str(jobs_root), workers=1)) as c:
+    with TestClient(create_app(str(jobs_root), api_workers=1)) as c:
         job_id = _upload_paused(c, "a.png", original, "image/png")
         out = jobs_root / job_id / "out"
         out.mkdir(exist_ok=True)
@@ -98,7 +98,7 @@ def test_input_endpoint_requires_auth_token_when_configured(tmp_path: Path, monk
     jobs_root = tmp_path / "jobs"
     monkeypatch.setenv("OPENAI_API_KEY", "x")
     png = _img_bytes("PNG")
-    with TestClient(create_app(str(jobs_root), workers=1)) as c:
+    with TestClient(create_app(str(jobs_root), api_workers=1)) as c:
         r = c.post("/jobs", files={"image": ("a.png", png, "image/png")},
                    data={"provider": "openai", "model": "gpt-test", "paused": "true"},
                    headers={"Authorization": "Bearer secret-token-abcdef"})
@@ -116,7 +116,7 @@ def test_input_endpoint_404_when_no_input_image(tmp_path: Path, monkeypatch):
     jobs_root = tmp_path / "jobs"
     monkeypatch.setenv("OPENAI_API_KEY", "x")
     png = _img_bytes("PNG")
-    with TestClient(create_app(str(jobs_root), workers=1)) as c:
+    with TestClient(create_app(str(jobs_root), api_workers=1)) as c:
         job_id = _upload_paused(c, "a.png", png, "image/png")
         (jobs_root / job_id / "input.png").unlink()
         assert "input" not in c.get(f"/jobs/{job_id}").json()["files"]

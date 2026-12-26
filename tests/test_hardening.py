@@ -23,7 +23,7 @@ def _mk(client: TestClient, name: str, scopes: list[str]) -> str:
 
 
 def test_root_returns_plain_404(tmp_path: Path):
-    app = create_app(str(tmp_path / "jobs"), workers=1, dashboard=True, auth_token=ROOT)
+    app = create_app(str(tmp_path / "jobs"), api_workers=1, dashboard=True, auth_token=ROOT)
     with TestClient(app) as client:
         r = client.get("/")
         assert r.status_code == 404
@@ -35,7 +35,7 @@ def test_root_returns_plain_404(tmp_path: Path):
 
 
 def test_root_plain_404_in_open_mode(tmp_path: Path):
-    app = create_app(str(tmp_path / "jobs"), workers=1, auth_token="")
+    app = create_app(str(tmp_path / "jobs"), api_workers=1, auth_token="")
     with TestClient(app) as client:
         r = client.get("/")
         assert r.status_code == 404
@@ -45,7 +45,7 @@ def test_root_plain_404_in_open_mode(tmp_path: Path):
 
 def test_docs_disabled_when_auth_enabled(tmp_path: Path, monkeypatch):
     monkeypatch.delenv("SCULTA_GEN_ENABLE_DOCS", raising=False)
-    app = create_app(str(tmp_path / "jobs"), workers=1, dashboard=True, auth_token=ROOT)
+    app = create_app(str(tmp_path / "jobs"), api_workers=1, dashboard=True, auth_token=ROOT)
     with TestClient(app) as client:
         for path in DOCS_PATHS:
             r = client.get(path)
@@ -58,7 +58,7 @@ def test_docs_disabled_when_auth_enabled(tmp_path: Path, monkeypatch):
 def test_docs_disabled_when_auth_from_env(tmp_path: Path, monkeypatch):
     monkeypatch.delenv("SCULTA_GEN_ENABLE_DOCS", raising=False)
     monkeypatch.setenv("SCULTA_GEN_AUTH_TOKEN", ROOT)
-    app = create_app(str(tmp_path / "jobs"), workers=1)
+    app = create_app(str(tmp_path / "jobs"), api_workers=1)
     with TestClient(app) as client:
         for path in DOCS_PATHS:
             assert client.get(path).status_code == 404, path
@@ -66,7 +66,7 @@ def test_docs_disabled_when_auth_from_env(tmp_path: Path, monkeypatch):
 
 def test_docs_enabled_with_enable_docs_flag(tmp_path: Path, monkeypatch):
     monkeypatch.setenv("SCULTA_GEN_ENABLE_DOCS", "1")
-    app = create_app(str(tmp_path / "jobs"), workers=1, auth_token=ROOT)
+    app = create_app(str(tmp_path / "jobs"), api_workers=1, auth_token=ROOT)
     with TestClient(app) as client:
         assert client.get("/openapi.json").status_code == 200
         assert client.get("/docs").status_code == 200
@@ -75,7 +75,7 @@ def test_docs_enabled_with_enable_docs_flag(tmp_path: Path, monkeypatch):
 
 def test_docs_enabled_in_open_mode(tmp_path: Path, monkeypatch):
     monkeypatch.delenv("SCULTA_GEN_ENABLE_DOCS", raising=False)
-    app = create_app(str(tmp_path / "jobs"), workers=1, auth_token="")
+    app = create_app(str(tmp_path / "jobs"), api_workers=1, auth_token="")
     with TestClient(app) as client:
         assert client.get("/openapi.json").status_code == 200
         assert client.get("/docs").status_code == 200
@@ -83,7 +83,7 @@ def test_docs_enabled_in_open_mode(tmp_path: Path, monkeypatch):
 
 
 def test_health_minimal_without_token_and_full_with_token(tmp_path: Path):
-    app = create_app(str(tmp_path / "jobs"), workers=1, dashboard=True, auth_token=ROOT)
+    app = create_app(str(tmp_path / "jobs"), api_workers=1, dashboard=True, auth_token=ROOT)
     with TestClient(app) as client:
         h = client.get("/health")
         assert h.status_code == 200
@@ -110,7 +110,7 @@ def test_health_minimal_without_token_and_full_with_token(tmp_path: Path):
 
 
 def test_health_full_in_open_mode(tmp_path: Path):
-    app = create_app(str(tmp_path / "jobs"), workers=1, auth_token="")
+    app = create_app(str(tmp_path / "jobs"), api_workers=1, auth_token="")
     with TestClient(app) as client:
         full = client.get("/health").json()
         assert full["status"] == "ok"
