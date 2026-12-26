@@ -231,6 +231,20 @@
   .iter-strip button.active { border-color: var(--accent); background: #17233a; }
   .iter-strip button .s { font-size: 11px; color: var(--muted); }
   .iter-view { display: grid; grid-template-columns: 2fr 1fr; gap: 12px; }
+  .refine { margin: 0 0 14px; }
+  .refine h2 { margin: 0 0 4px; font-size: 15px; }
+  .refine textarea { min-height: 72px; }
+  .refine-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 10px; }
+  .refine-row .lbl { font-size: 12px; color: var(--muted); }
+  .seg { display: inline-flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+  .seg button { border: 0; border-radius: 0; padding: 5px 12px; font-size: 12px; background: var(--panel2); }
+  .seg button + button { border-left: 1px solid var(--border); }
+  .seg button.active { background: #17233a; color: var(--accent); font-weight: 600; }
+  .refine .msg { margin-top: 0; }
+  .reflist { list-style: none; margin: 0 0 12px; padding: 0; display: grid; gap: 6px; }
+  .reflist li { padding: 7px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel2); font-size: 13px; }
+  .reflist li b { color: var(--accent); font-weight: 600; margin-right: 6px; }
+  .reflist li .when { color: var(--muted); font-size: 11.5px; margin-left: 6px; }
   @media (max-width: 900px) { .iter-view { grid-template-columns: 1fr; } }
   .iter-toggle { display: flex; gap: 6px; margin-bottom: 8px; }
   .iter-toggle button.active { border-color: var(--accent); }
@@ -347,6 +361,25 @@
       <div class="progress" id="dProgress" hidden><div></div></div>
       <div class="notebox" id="dNote" hidden></div>
       <div class="errbox" id="dError" hidden></div>
+
+      <div class="card refine mut" id="refinePanel" hidden>
+        <h2>Refine model</h2>
+        <div class="muted" style="font-size:12.5px">Describe what to change. Finished iterations are restored from checkpoints, and only the new iteration(s) call the model with your comment.</div>
+        <label for="refineComment">Comment</label>
+        <textarea id="refineComment" maxlength="4000" placeholder="e.g. steering wheel must be controllable as a separate named part"></textarea>
+        <div class="refine-row">
+          <span class="lbl">Extra iterations</span>
+          <div class="seg" id="refineIters" role="radiogroup" aria-label="Extra iterations">
+            <button type="button" class="active" data-add="1" role="radio" aria-checked="true">+1</button>
+            <button type="button" data-add="2" role="radio" aria-checked="false">+2</button>
+            <button type="button" data-add="3" role="radio" aria-checked="false">+3</button>
+          </div>
+          <button type="button" class="primary" id="refineBtn">Refine</button>
+          <span class="msg" id="refineMsg"></span>
+        </div>
+      </div>
+
+      <ul class="reflist" id="refineHistory" hidden aria-label="Refinement requests"></ul>
 
       <div class="card">
         <div class="tabs" id="viewTabs">
@@ -729,6 +762,7 @@
     var canView = !me || sc.indexOf("viewer") >= 0 || sc.indexOf("submit") >= 0 || sc.indexOf("admin") >= 0;
     state.workerOnly = !!me && !canView;
     state.canMutate = !me || sc.indexOf("submit") >= 0 || sc.indexOf("admin") >= 0;
+    if (state.detail && $("refinePanel")) renderRefine(state.detail);
     state.isAdmin = !me || sc.indexOf("admin") >= 0;
     document.body.classList.toggle("readonly", !state.canMutate);
     var tb = $("tokensBtn");
@@ -1336,9 +1370,74 @@
     renderExports(j, id);
     renderMetrics(j);
     if (state.tab === "3d") render3D(j);
+    renderRefine(j);
     await loadIterations(id, j);
     if (withLog) await loadLog(id, j);
   }
+  // ---------------- refine ----------------
+  var refineAdd = 1, refineBusy = false;
+  function refineEligible(j) {
+    if (!j || !state.canMutate) return false;
+    if (j.status === "completed") return true;
+    return (j.status === "failed" || j.status === "paused") && (j.checkpoint_iteration || 0) >= 1;
+  }
+  function renderRefine(j) {
+    var panel = $("refinePanel");
+    if (panel) panel.hidden = !refineEligible(j);
+    var hist = $("refineHistory");
+    if (!hist) return;
+    var refs = (j && Array.isArray(j.refinements)) ? j.refinements : [];
+    hist.replaceChildren();
+    hist.hidden = refs.length === 0;
+    refs.forEach(function (r) {
+      var li = el("li");
+      var span = r.to_iteration === r.from_iteration + 1 ? "v" + r.to_iteration : "v" + (r.from_iteration + 1) + "–v" + r.to_iteration;
+      li.appendChild(el("b", null, span));
+      li.appendChild(document.createTextNode(r.comment || ""));
+      if (r.created_at) li.appendChild(el("span", "when", fmtTime(r.created_at)));
+      hist.appendChild(li);
+    });
+  }
+  function refineMsg(text, cls) { var m = $("refineMsg"); m.textContent = text; m.className = "msg " + (cls || ""); }
+  document.querySelectorAll("#refineIters button").forEach(function (b) {
+    b.addEventListener("click", function () {
+      refineAdd = parseInt(b.dataset.add, 10) || 1;
+      document.querySelectorAll("#refineIters button").forEach(function (x) {
+        var on = x === b; x.classList.toggle("active", on); x.setAttribute("aria-checked", on ? "true" : "false");
+      });
+    });
+  });
+  $("refineBtn").addEventListener("click", async function () {
+    var j = state.detail;
+    if (!j || refineBusy) return;
+    var comment = ($("refineComment").value || "").trim();
+    if (!comment) { refineMsg("Write a comment describing what to change.", "err"); $("refineComment").focus(); return; }
+    refineBusy = true;
+    var btn = $("refineBtn"); btn.disabled = true; btn.textContent = "Queueing…";
+    refineMsg("", "");
+    try {
+      var r = await apiFetch("/jobs/" + encodeURIComponent(j.job_id) + "/refine", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ comment: comment, add_iters: refineAdd })
+      });
+      var body = null;
+      try { body = await r.json(); } catch (e) { body = null; }
+      if (!r.ok) {
+        var det = body && body.detail;
+        refineMsg(typeof det === "string" ? det : "Refine failed (HTTP " + r.status + ")", "err");
+        return;
+      }
+      $("refineComment").value = "";
+      refineMsg("Queued " + refineAdd + " extra iteration" + (refineAdd > 1 ? "s" : "") + ".", "ok");
+      if (body && body.job_id) { onJobUpdate(body); await loadLog(body.job_id, body); }
+      loadQueue();
+    } catch (e) {
+      refineMsg("Refine failed: " + (e && e.message ? e.message : e), "err");
+    } finally {
+      refineBusy = false; btn.disabled = false; btn.textContent = "Refine";
+    }
+  });
+
   function metric(k, v) { var m = el("div", "metric"); m.appendChild(el("div", "k", k)); m.appendChild(el("div", "v", v)); return m; }
 
   function fmtCost(v) { return typeof v === "number" && isFinite(v) ? "$" + v.toFixed(4) : "n/a"; }

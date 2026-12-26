@@ -40,6 +40,11 @@ You do not need an external batch script to process dozens of images. Upload the
 - After every iteration compiles and renders, and again after its Blender post-process, the pipeline writes `out/iterations/checkpoint.json` atomically, together with the LLM call and token usage recorded so far.
 - When a paused, failed, or interrupted job runs again in the same job folder, every iteration that already finished is restored from disk and logged as `iter N: restored from checkpoint (skipping LLM call)`, so the LLM is only called for the remaining iterations. If the job stopped during Blender, the compiled model is reused and only the Blender post-process runs.
 - Job folders written by v0.12.3 and earlier have no `checkpoint.json`; they are picked up from the existing `vN.sculta`, `vN.glb`, and `vN_sheet.png` files instead.
+- Resuming or restarting a job clears a stale `error` (for example `interrupted by server restart`), so a running or completed job never shows an old failure.
+
+### Worker / Blender pipelining
+
+A `provider=worker` job uses a remote worker only while the LLM is generating. During local stages (`build.py`, `sculta eval`, rendering, Blender post-process, lint) its remote worker is free. The dispatcher therefore counts only worker jobs that are not in a local stage against the remote worker capacity, and starts the next queued worker job so it can use the idle worker. The total number of running worker jobs is capped at `remote capacity + SCULTA_GEN_BLENDER_CONCURRENCY`, so queued jobs do not all move to `running` at once. A job that reaches its LLM call while every matching worker is busy waits for a free slot instead of failing.
 
 ### Automatic pause on `429` rate limits
 
@@ -65,6 +70,7 @@ With `SCULTA_GEN_AUTO_PAUSE_ON_RATE_LIMIT=true` (the **default**):
 - **Iterations**: browse every `v1`, `v2`, `v3` sheet, hero render, repair count, and eval JSON.
 - **Downloads & Exports**: `model.glb`, `model_raw.glb`, `rig.json`, `build.py`, `model.sculta`, `STL`, `STEP`, `3MF`, `USDZ`, `OBJ`, and 3-view orthographic `SVG` blueprint.
 - **Live Log Tail**: real-time streaming of LLM chunks, connectivity reports, lint findings, and Blender progress.
+- **Refine model**: on a `completed` job (or a `failed` / `paused` job with at least one finished iteration), tokens with the `submit` or `admin` scope see a **Refine model** panel. Write a comment (for example `steering wheel must be controllable as a separate named part`), choose **+1**, **+2**, or **+3** iterations, and click **Refine**. The job goes back to `queued`, finished iterations are restored from checkpoints, and only the new iteration(s) run with your comment. Saved refinement comments are listed above the view tabs with the iteration range they apply to. Viewer tokens do not see the panel.
 
 ![Headless Blender Cycles 2×2 studio render sheet](/images/cycles-render.png)
 

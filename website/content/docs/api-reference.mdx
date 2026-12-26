@@ -27,6 +27,7 @@ Public routes (`GET /health`, `GET /dashboard*`) never expose secrets.
 | `GET /jobs/{id}` | Protected | Status, stage, metrics, connectivity, lint, post-process stats, file URLs |
 | `POST /jobs/{id}/pause` | Protected | Pause a `queued` job (`409` if already running/finished) |
 | `POST /jobs/{id}/resume` | Protected | Resume a `paused` job into the queue |
+| `POST /jobs/{id}/refine` | Protected (`submit`) | Queue extra iteration(s) with a user comment, continuing from saved checkpoints (`202`) |
 | `POST /jobs/resume-all` | Protected | Bulk resume all `paused` jobs in creation order |
 | `POST /jobs/pause-all` | Protected | Bulk pause all `queued` jobs |
 | `GET /jobs/{id}/files/{filename}` | Protected | `model.glb`, `model_raw.glb`, `rig.json`, `build.py`, `model.sculta`, `preview_sheet.png`, `metrics.json`, `input_normalized.png`, `lint.json` |
@@ -43,6 +44,30 @@ Public routes (`GET /health`, `GET /dashboard*`) never expose secrets.
 | `GET /dashboard`, `/dashboard/jobs/{id}`, `/dashboard/settings` | Public HTML | Three.js web UI (prompts for token when `auth_required` is `true`) |
 
 When `SCULTA_GEN_AUTH_TOKEN` is set, read endpoints (`GET /jobs*`, `GET /queue`, `GET /workers`) require the `viewer` scope, and mutations (`POST /jobs*`, `POST /queue/*`) require `submit`. `submit` implies `viewer`; `admin` implies all scopes. Responses are `401` for a missing, invalid, expired, or revoked token and `403` for a valid token that lacks the scope. When `SCULTA_GEN_AUTH_TOKEN` is unset the server stays open, but a request that does send a scoped token is still checked against it.
+
+## `POST /jobs/{id}/refine`
+
+Adds iteration(s) to an existing job and steers them with a user comment, without redoing finished iterations.
+
+```bash
+curl -X POST http://localhost:8000/jobs/$JOB_ID/refine \
+  -H "Authorization: Bearer $SCULTA_GEN_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"comment": "steering wheel must be controllable as a separate named part", "add_iters": 1}'
+```
+
+| Field | Type | Rules |
+| --- | --- | --- |
+| `comment` | string | Required. Non-empty after trimming, at most 4000 characters |
+| `add_iters` | integer | Optional, default `1`, range `1`–`5` |
+
+- **Allowed** when the job is `completed`, or when it is `failed` / `paused` and at least one iteration checkpoint exists on disk.
+- **`409`** when the job is `running` or `queued`, or when a `failed` / `paused` job has no completed iteration checkpoint.
+- **`400`** for a missing/empty/too long `comment` or an `add_iters` outside `1`–`5`. **`403`** for a `viewer`-only token.
+- `base_iters` is the highest valid checkpointed iteration (for a `completed` job, at least its current `iters`). The job's `iters` becomes `base_iters + add_iters`.
+- The entry `{"from_iteration", "to_iteration", "comment", "created_at"}` is appended to `refinements` in `request.json` and `job.json`, and `refinements` is returned by `GET /jobs/{id}`.
+- The job is set to `queued` with `error`, `status_note`, and `finished_at` cleared, `REFINE job=<id> +<n> iter (iters=<n>) comment=<preview>` is appended to `job.log`, and the response is `202` with the public job.
+- When the job runs, iterations `1..base_iters` are restored from `checkpoint.json` and only the new iterations call the model. Each new iteration prompt contains a `## User Refinement Request` block with the comment, earlier refinement comments (so they are not regressed), and guidance to model controllable parts as separate named parts with the pivot on the motion axis.
 
 ## `POST /jobs` Multipart Fields
 

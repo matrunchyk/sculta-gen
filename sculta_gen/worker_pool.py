@@ -605,6 +605,23 @@ class WorkerRegistry:
         last_rl_err: RateLimitError | None = None
         last_err: ProviderError | None = None
         disconnect_retries = 0
+        attempts = 0  # worker attempts started for this request (for failover log lines)
+
+        def _note(message: str) -> None:
+            if on_progress is None:
+                return
+            try:
+                on_progress({"message": message})
+            except Exception:  # noqa: BLE001
+                pass
+
+        def _attempt_progress() -> tuple[int, float]:
+            try:
+                chars = int(pending.char_count)
+            except Exception:  # noqa: BLE001
+                chars = 0
+            return chars, round(time.time() - t0, 1)
+
         grace = (
             self._worker_wait_timeout_s
             if wait_timeout_s is None
@@ -668,6 +685,9 @@ class WorkerRegistry:
             else:
                 outgoing_model = worker.default_backend
 
+            if attempts > 0:
+                _note(f"retrying on worker {worker.name} (attempt {attempts + 1})")
+            attempts += 1
             req_id = uuid.uuid4().hex
             pending = _PendingRequest(request_id=req_id, worker_id=worker.worker_id)
             with self._cond:
@@ -677,6 +697,7 @@ class WorkerRegistry:
                     # Do not exclude this id: the same worker may reconnect with it.
                     disconnect_retries += 1
                     last_err = ProviderError(f"worker {worker.name} disconnected")
+                    _note(f"worker {worker.name} disconnected after 0 chars (0.0s); retrying on another worker...")
                     self._notify_change()
                     continue
                 worker.in_flight[req_id] = pending
@@ -707,6 +728,8 @@ class WorkerRegistry:
                     self._cond.notify_all()
                 tried.add(worker.worker_id)
                 last_err = ProviderError(f"worker {worker.name} failed to accept request")
+                _note(f"worker {worker.name} failed to accept the request after 0 chars (0.0s); "
+                      "retrying on another worker...")
                 self._notify_change()
                 continue
 
@@ -755,6 +778,9 @@ class WorkerRegistry:
                 tried.discard(worker.worker_id)
                 disconnect_retries += 1
                 last_err = ProviderError(pending.error or f"worker {worker.name} disconnected")
+                chars, el = _attempt_progress()
+                _note(f"worker {worker.name} disconnected after {chars} chars ({el}s); "
+                      "retrying on another worker...")
                 self._notify_change()
                 continue
 
@@ -777,6 +803,9 @@ class WorkerRegistry:
                     f"worker {worker.name}: {reason}",
                     retry_after=cd,
                 )
+                chars, el = _attempt_progress()
+                _note(f"worker {worker.name} rate limited after {chars} chars ({el}s); "
+                      "retrying on another worker...")
                 self._notify_change()
                 continue
 

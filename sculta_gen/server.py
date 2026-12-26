@@ -24,7 +24,8 @@ from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Res
 from . import __version__
 from .env import env_get
 from .cli_backends import CLIRateLimitError, available_backends, is_rate_limit_text
-from .pipeline import GenOptions, INPUT_MODES, generate_model
+from .pipeline import (CHECKPOINT_FILE, GenOptions, INPUT_MODES, REFINEMENT_COMMENT_MAX_CHARS,
+                       _checkpoint_entry_valid, _legacy_iteration_entry, generate_model, normalize_refinements)
 from .postprocess import blender_concurrency, blender_threads, blender_version, parse_bool, resolve_blender
 from .providers import (
     ALL_PROVIDERS,
@@ -261,7 +262,7 @@ def _update_job(d: str, **changes) -> dict:
 _ALLOWED_REQUEST_KEYS = (
     "provider", "model", "iters", "prompt", "input_mode", "effort",
     "max_tokens", "max_repairs", "max_image_size", "builder_mode",
-    "postprocess", "lint_profile", "base_url", "image_filename",
+    "postprocess", "lint_profile", "base_url", "image_filename", "refinements",
 )
 
 
@@ -310,6 +311,7 @@ def _request_to_options(d: str, req: dict, *, worker_registry: WorkerRegistry | 
         postprocess=bool(True if req.get("postprocess") is None else req.get("postprocess")),
         lint_profile=req.get("lint_profile") or None,
         base_url=req.get("base_url") or None,
+        refinements=normalize_refinements(req.get("refinements")),
         extra={"worker_registry": worker_registry} if (worker_registry is not None and normalize_provider(str(req.get("provider") or "")) == "worker") else {},
     )
     return img_path, opts
@@ -366,6 +368,47 @@ def _count_jobs(root: str) -> dict[str, int]:
     return counts
 
 
+def _is_local_stage(stage) -> bool:
+    """True for pipeline stages that run locally and do not use a remote worker."""
+    s_ = str(stage or "")
+    return s_ in ("compiling", "rendering", "lint") or s_.startswith("post-processing")
+
+
+def _highest_checkpoint_iteration(d: str) -> int:
+    """Highest iteration with a valid checkpoint (or v0.12.3-era files) in <job>/out/iterations."""
+    itdir = _safe_path(d, "out", "iterations")
+    if not itdir or not os.path.isdir(itdir):
+        return 0
+    ckpt = None
+    try:
+        with open(os.path.join(itdir, CHECKPOINT_FILE)) as f:
+            ckpt = json.load(f)
+    except (OSError, ValueError):
+        ckpt = None
+    entries = ckpt.get("iterations") if isinstance(ckpt, dict) else None
+    entries = entries if isinstance(entries, dict) else {}
+    best = 0
+    candidates: set[int] = set()
+    for k in entries:
+        try:
+            candidates.add(int(k))
+        except (TypeError, ValueError):
+            pass
+    try:
+        for name in os.listdir(itdir):
+            m = re.match(r"^v(\d+)\.sculta$", name)
+            if m:
+                candidates.add(int(m.group(1)))
+    except OSError:
+        pass
+    for it in candidates:
+        if it <= best:
+            continue
+        if _checkpoint_entry_valid(itdir, it, entries.get(str(it))) or _legacy_iteration_entry(itdir, it):
+            best = it
+    return best
+
+
 def _public(job: dict) -> dict:
     jid = job["job_id"]
     d = os.path.join(jobs_dir(), jid)
@@ -391,6 +434,8 @@ def _public(job: dict) -> dict:
     if metrics is not None and isinstance(metrics.get("postprocess"), bool):
         pp = metrics.get("postprocess")
     out["postprocess"] = True if pp is None else bool(pp)
+    out["refinements"] = normalize_refinements(job.get("refinements"))
+    out["checkpoint_iteration"] = _highest_checkpoint_iteration(d)
     out["postprocess_stats"] = (metrics or {}).get("postprocess_stats")
     files = {}
     for name in ALLOWED_FILES:
@@ -537,9 +582,12 @@ def _run_job(
     d: str,
     *,
     on_rate_limit=None,
+    on_stage=None,
 ) -> None:
     t0 = time.time()
     log = _make_logger(job_id, d)
+    # A (re)started job must not keep a stale error such as "interrupted by server restart".
+    _update_job(d, error=None, finished_at=None, status_note=None)
     log(f"START job={job_id} provider={opts.provider} model={opts.model} iters={opts.iters} "
         f"input_mode={opts.input_mode} effort={opts.effort or 'default'}")
 
@@ -548,6 +596,11 @@ def _run_job(
         if "lint" in p:
             changes["lint"] = p["lint"]
         _update_job(d, **changes)
+        if on_stage is not None:
+            try:
+                on_stage(job_id, p.get("stage"))
+            except Exception:  # noqa: BLE001
+                pass
 
     try:
         m = generate_model(image_path, opts, progress=progress, log=log)
@@ -557,7 +610,7 @@ def _run_job(
         log(f"DONE job={job_id} status=completed elapsed={round(time.time() - t0, 1)}s "
             f"final_iteration={(m or {}).get('final_iteration')} faces={g.get('faces')} "
             f"watertight={g.get('watertight')} glb_bytes={g.get('glb_bytes')}")
-        _update_job(d, status="completed", stage="completed", status_note=None, finished_at=time.time())
+        _update_job(d, status="completed", stage="completed", status_note=None, error=None, finished_at=time.time())
     except Exception as e:  # noqa: BLE001
         if isinstance(e, WorkerUnavailableError):
             note = scrub_secrets(
@@ -675,13 +728,16 @@ def create_app(
     )
 
     cond = threading.Condition()
+    _refine_lock = threading.Lock()
     q_state = _read_queue_state(root_dir)
     pending: list[str] = []
     shutdown = False
     worker_threads: list[threading.Thread] = []
     running_counts = {"api": 0, "worker": 0}
-    # wanted backend (None = any) for each running provider=worker job
-    running_worker_backends: list[str | None] = []
+    # Running provider=worker jobs: job_id -> {"backend": wanted backend or None, "local": in a local non-LLM stage}.
+    # A job in a local stage (build.py, sculta eval/render, Blender, lint) does not occupy a remote worker,
+    # so the dispatcher may start another queued worker job to use the idle remote capacity.
+    running_worker_jobs: dict[str, dict] = {}
 
     def _queue_snapshot() -> dict:
         with cond:
@@ -747,34 +803,60 @@ def create_app(
         return "worker", backend
 
     def _worker_job_can_start(backend: str | None) -> bool:
+        """Pipeline remote LLM work with local stages.
+
+        Only running worker jobs that are not in a local non-LLM stage (build.py, sculta
+        eval/render, Blender post-process, lint) count against the remote worker capacity.
+        The total number of running worker jobs is capped at capacity + Blender concurrency,
+        so queued jobs do not all flood into ``running`` while waiting for a worker.
+        """
         capacity = worker_registry.healthy_capacity()
-        if capacity <= 0 or running_counts["worker"] >= capacity:
+        if capacity <= 0:
+            return False
+        jobs = list(running_worker_jobs.values())
+        if len(jobs) >= capacity + blender_concurrency():
+            return False
+        llm_jobs = [j for j in jobs if not j["local"]]
+        if len(llm_jobs) >= capacity:
             return False
         if backend is not None:
             matching = worker_registry.healthy_capacity(backend)
             if matching <= 0:
                 return False
-            pinned = sum(1 for b in running_worker_backends if b == backend)
+            pinned = sum(1 for j in llm_jobs if j["backend"] == backend)
             if pinned >= matching:
                 return False
         return True
 
+    def _on_job_stage(jid: str, stage) -> None:
+        local = _is_local_stage(stage)
+        with cond:
+            info = running_worker_jobs.get(jid)
+            if info is None or info["local"] == local:
+                return
+            info["local"] = local
+            if local:
+                # Remote worker freed for this job's local stage: let a queued job use it.
+                cond.notify_all()
+
     def _execute_job(jid: str, img_path: str, opts, d: str, kind: str, backend: str | None) -> None:
         try:
             try:
-                _run_job(jid, img_path, opts, d, on_rate_limit=_on_rate_limit)
+                _run_job(jid, img_path, opts, d, on_rate_limit=_on_rate_limit, on_stage=_on_job_stage)
             except TypeError as _te:
-                if "on_rate_limit" not in str(_te):
+                if "on_rate_limit" not in str(_te) and "on_stage" not in str(_te):
                     raise
-                _run_job(jid, img_path, opts, d)
+                try:
+                    _run_job(jid, img_path, opts, d, on_rate_limit=_on_rate_limit)
+                except TypeError as _te2:
+                    if "on_rate_limit" not in str(_te2):
+                        raise
+                    _run_job(jid, img_path, opts, d)
         finally:
             with cond:
                 if kind == "worker":
                     running_counts["worker"] = max(0, running_counts["worker"] - 1)
-                    try:
-                        running_worker_backends.remove(backend)
-                    except ValueError:
-                        pass
+                    running_worker_jobs.pop(jid, None)
                 else:
                     running_counts["api"] = max(0, running_counts["api"] - 1)
                 cond.notify_all()
@@ -830,10 +912,11 @@ def create_app(
                                     error="missing request.json or input image")
                         continue
                     pending.pop(idx)
-                    _update_job(d, status="running", started_at=time.time(), stage="starting", status_note=None)
+                    _update_job(d, status="running", started_at=time.time(), stage="starting", status_note=None,
+                                error=None, finished_at=None)
                     if kind == "worker":
                         running_counts["worker"] += 1
-                        running_worker_backends.append(backend)
+                        running_worker_jobs[jid] = {"backend": backend, "local": False}
                     else:
                         running_counts["api"] += 1
                     started.append((jid, img_path, opts, d, kind, backend))
@@ -1076,7 +1159,7 @@ def create_app(
         found.sort(key=lambda x: x[0])
         resumed: list[str] = []
         for _ts, jid, d in found:
-            _update_job(d, status="queued", stage="queued", status_note=None)
+            _update_job(d, status="queued", stage="queued", status_note=None, error=None, finished_at=None)
             _make_logger(jid, d)(f"RESUMED job={jid} (via resume-all)")
             _enqueue(jid)
             resumed.append(jid)
@@ -1229,6 +1312,75 @@ def create_app(
         _publish_queue()
         return JSONResponse(status_code=202, content={**_public(job), "status_url": f"/jobs/{job_id}"})
 
+    @app.post("/jobs/{job_id}/refine", status_code=202)
+    def refine_job(job_id: str, payload: dict | None = Body(default=None)):
+        """Queue extra iteration(s) guided by a user comment, continuing from saved checkpoints."""
+        d = _job_dir(job_id)
+        if not isinstance(payload, dict):
+            raise HTTPException(status_code=400, detail='JSON body required: {"comment": "...", "add_iters": 1}')
+        comment = payload.get("comment")
+        if not isinstance(comment, str) or not comment.strip():
+            raise HTTPException(status_code=400, detail="comment must be a non-empty string")
+        comment = comment.strip()
+        if len(comment) > REFINEMENT_COMMENT_MAX_CHARS:
+            raise HTTPException(status_code=400,
+                                detail=f"comment must be at most {REFINEMENT_COMMENT_MAX_CHARS} characters")
+        add_iters = payload.get("add_iters", 1)
+        if add_iters is None:
+            add_iters = 1
+        if isinstance(add_iters, bool) or not isinstance(add_iters, int) or not (1 <= add_iters <= 5):
+            raise HTTPException(status_code=400, detail="add_iters must be an integer between 1 and 5")
+
+        with _refine_lock:
+            job = _read_job(d)
+            st = job.get("status")
+            if st in ("running", "queued"):
+                raise HTTPException(status_code=409,
+                                    detail=f"cannot refine a job in status {st!r}; wait until it finishes or pause it")
+            if st not in ("completed", "failed", "paused"):
+                raise HTTPException(status_code=409, detail=f"cannot refine job in status {st!r}")
+            req = _read_request(d)
+            img_path, _opts = _request_to_options(d, req) if req else (None, None)
+            if not req or not img_path or not _opts:
+                raise HTTPException(status_code=409, detail="job is missing request.json or input image")
+            ckpt_it = _highest_checkpoint_iteration(d)
+            if st == "completed":
+                base_iters = max(ckpt_it, int(job.get("iters") or req.get("iters") or 0))
+                if base_iters < 1:
+                    base_iters = 1
+            else:
+                if ckpt_it < 1:
+                    raise HTTPException(
+                        status_code=409,
+                        detail=f"cannot refine a {st} job without a completed iteration checkpoint; resume it instead",
+                    )
+                base_iters = ckpt_it
+            new_iters = base_iters + add_iters
+            refinements = normalize_refinements(req.get("refinements") or job.get("refinements"))
+            refinements.append({
+                "from_iteration": base_iters,
+                "to_iteration": new_iters,
+                "comment": comment,
+                "created_at": time.time(),
+            })
+            req = dict(req)
+            req["iters"] = new_iters
+            req["refinements"] = refinements
+            _write_request(d, req)
+            _remove_pending(job_id)
+            updated = _update_job(d, iters=new_iters, status="queued", stage="queued", error=None,
+                                  status_note=None, finished_at=None, refinements=refinements)
+        preview = " ".join(comment.split())
+        if len(preview) > 120:
+            preview = preview[:117] + "..."
+        _make_logger(job_id, d)(
+            f"REFINE job={job_id} +{add_iters} iter (iters={new_iters}) comment={preview}"
+        )
+        _enqueue(job_id)
+        _wake_dispatcher()
+        _publish_queue()
+        return JSONResponse(status_code=202, content=_public(updated))
+
     @app.post("/jobs/{job_id}/pause")
     def pause_job(job_id: str):
         d = _job_dir(job_id)
@@ -1255,7 +1407,7 @@ def create_app(
         img_path, _opts = _request_to_options(d, req) if req else (None, None)
         if not img_path or not _opts:
             raise HTTPException(status_code=409, detail="job is missing request.json or input image")
-        updated = _update_job(d, status="queued", stage="queued", status_note=None)
+        updated = _update_job(d, status="queued", stage="queued", status_note=None, error=None, finished_at=None)
         _make_logger(job_id, d)(f"RESUMED job={job_id}")
         _enqueue(job_id)
         _publish_queue()

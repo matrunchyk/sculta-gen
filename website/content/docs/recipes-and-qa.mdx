@@ -274,6 +274,20 @@ Practical, copy-pasteable setups ranging from a single quick render to a multi-f
     To disable automatic pausing, set `SCULTA_GEN_AUTO_PAUSE_ON_RATE_LIMIT=false`.
   </Accordion>
 
+  <Accordion title="How do I ask for one more iteration with a specific change, like a controllable steering wheel?">
+    Open the job at `/dashboard/jobs/{id}`, write the change in the **Refine model** panel (for example `steering wheel must be controllable as a separate named part`), pick **+1**, **+2**, or **+3**, and click **Refine**. You can also call `POST /jobs/{id}/refine` with `{"comment": "...", "add_iters": 1}` using a `submit` or `admin` token.
+
+    Finished iterations are restored from checkpoints, so only the new iteration calls the model. The comment is injected as a high-priority `## User Refinement Request`. For controllable parts, the model is told to create a separate named part with its pivot on the rotation axis, so Three.js can animate it. Refinement works on `completed` jobs, and on `failed` or `paused` jobs that have at least one finished iteration. A `running` or `queued` job returns `409`.
+  </Accordion>
+
+  <Accordion title="Why does a finished job still show 'interrupted by server restart'?">
+    In versions before v0.14.0, resuming a job that had been marked failed after a server restart did not clear the old `error` field. Since v0.14.0 the error is cleared when a job is resumed, started, or refined, and when it completes.
+  </Accordion>
+
+  <Accordion title="Why do remote workers sit idle while a job is in Blender?">
+    Before v0.14.0 a running `provider=worker` job held its dispatcher slot for its whole lifetime, including local Blender post-processing. Since v0.14.0 jobs in local stages do not count against remote capacity, so the next queued worker job starts and uses the free worker. See **Worker / Blender pipelining** in the Job Pool & Dashboard docs.
+  </Accordion>
+
   <Accordion title="Headless Blender is using too much RAM or timing out on complex meshes">
     Tune the three Blender environment variables:
 

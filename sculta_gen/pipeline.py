@@ -49,6 +49,9 @@ class GenOptions:
     lint_profile: str | None = None  # sculta lint --profile; None -> $SCULTA_GEN_LINT_PROFILE or "visual"
     base_url: str | None = None  # optional OpenAI-compatible base URL (e.g. local bridge)
     extra: dict = field(default_factory=dict)
+    # User refinement requests: [{"from_iteration": N, "to_iteration": M, "comment": str, "created_at": float}].
+    # Iteration `it` (from_iteration < it <= to_iteration) gets the comment as a high-priority instruction.
+    refinements: list[dict] = field(default_factory=list)
 
 
 # ---------------------------------------------------------------- input image
@@ -443,6 +446,67 @@ Reply with exactly one {FENCE}{lang} code block containing the complete improved
 {rig}"""
 
 
+REFINEMENT_COMMENT_MAX_CHARS = 4000
+
+
+def normalize_refinements(value) -> list[dict]:
+    """Keep only well-formed refinement entries (ints from/to, non-empty comment)."""
+    out: list[dict] = []
+    if not isinstance(value, list):
+        return out
+    for e in value:
+        if not isinstance(e, dict):
+            continue
+        f, t, c = e.get("from_iteration"), e.get("to_iteration"), e.get("comment")
+        if isinstance(f, bool) or isinstance(t, bool) or not isinstance(f, int) or not isinstance(t, int):
+            continue
+        if not isinstance(c, str) or not c.strip() or f < 0 or t <= f:
+            continue
+        out.append({"from_iteration": f, "to_iteration": t,
+                    "comment": c.strip()[:REFINEMENT_COMMENT_MAX_CHARS],
+                    "created_at": e.get("created_at")})
+    return out
+
+
+def refinement_prompt_section(refinements, it: int) -> str:
+    """High-priority user refinement block for iteration `it` (empty when none applies)."""
+    refs = normalize_refinements(refinements)
+    if it <= 1 or not refs:
+        return ""
+    active = [r for r in refs if r["from_iteration"] < it <= r["to_iteration"]]
+    earlier = [r for r in refs if r["to_iteration"] < it]
+    if not active and not earlier:
+        return ""
+    lines = ["", "## User Refinement Request", ""]
+    if active:
+        lines.append("The user reviewed the previous iteration and asked for the following change(s). "
+                     "These instructions have HIGH PRIORITY: apply every one of them in this iteration, "
+                     "while keeping everything that already matches the reference image.")
+        lines.append("")
+        for r in active:
+            span = (f"iteration {r['to_iteration']}" if r["to_iteration"] == r["from_iteration"] + 1
+                    else f"iterations {r['from_iteration'] + 1}-{r['to_iteration']}")
+            lines.append(f"- (requested for {span}, after iteration {r['from_iteration']}) {r['comment']}")
+        lines.append("")
+    if earlier:
+        lines.append("Earlier user refinement requests that were already applied. Keep them satisfied; do not regress them:")
+        lines.append("")
+        for r in earlier:
+            lines.append(f"- (after iteration {r['from_iteration']}) {r['comment']}")
+        lines.append("")
+    lines.append(
+        "Modeling guidance for controllable parts: if the user asks for a part to be controllable, movable, "
+        "animated, or interactive (for example a steering wheel, door, wheel, or turret), model it as a "
+        "SEPARATE named part or group (a clear part name such as `steering_wheel`, `door_left`, `wheel_front_left`) "
+        "with clean separation from the surrounding geometry (no shared or merged geometry, no intersections "
+        "with its mount). Place its pivot/origin on its real rotation or motion axis (for a steering wheel, the "
+        "center of the wheel along the steering column axis; for a door, the hinge line; for a wheel, the axle "
+        "center) and describe it in the rig JSON block (node name, type, axis, pivot) so 3D engines such as "
+        "Three.js can animate it independently.")
+    lines.append("")
+    return "\n".join(lines)
+
+
 # ---------------------------------------------------------------- usage accounting
 _USAGE_KEYS = ("input_tokens", "cached_tokens", "output_tokens", "total_tokens")
 
@@ -741,6 +805,9 @@ def generate_model(image_path: str, opts: GenOptions,
         t_call = time.time()
 
         def heartbeat(info):
+            if isinstance(info, dict) and info.get("message"):
+                log(f"{label}: {info['message']}")
+                return
             log(f"{label}: streaming... {info.get('chars', 0)} chars ({int(info.get('elapsed_s', 0))}s)")
 
         try:
@@ -973,15 +1040,25 @@ def generate_model(image_path: str, opts: GenOptions,
                 progress({"iteration": it, "stage": "generating"})
                 if it == 1 or prev is None:
                     system = SYSTEM_PY_BLUEPRINT if builder_mode == "python" else SYSTEM_BLUEPRINT
+                    first_text = prompt_iter1(cheat, opts.input_mode, opts.prompt, builder_mode)
+                    user_block = refinement_prompt_section(opts.refinements, it)
+                    if user_block:
+                        first_text = first_text + "\n" + user_block
+                        log(f"iter {it}: applying user refinement request")
                     messages = [{"role": "user", "content": [
-                        {"type": "text", "text": prompt_iter1(cheat, opts.input_mode, opts.prompt, builder_mode)},
+                        {"type": "text", "text": first_text},
                         {"type": "image", "path": ref}]}]
                 else:
                     system = SYSTEM_PY if prev["mode"] == "python" else SYSTEM
+                    refine_text = prompt_refine(prev["src"], it, opts.input_mode, opts.prompt,
+                                                prev["mode"], prev.get("connectivity"),
+                                                prev.get("lint"))
+                    user_block = refinement_prompt_section(opts.refinements, it)
+                    if user_block:
+                        refine_text = refine_text + "\n" + user_block
+                        log(f"iter {it}: applying user refinement request")
                     messages = [{"role": "user", "content": [
-                        {"type": "text", "text": prompt_refine(prev["src"], it, opts.input_mode, opts.prompt,
-                                                               prev["mode"], prev.get("connectivity"),
-                                                               prev.get("lint"))},
+                        {"type": "text", "text": refine_text},
                         {"type": "image", "path": ref},
                         {"type": "image", "path": prev["sheet"]}]}]
                 rec: dict = {"iteration": it, "repairs": 0, "compiled": False}
