@@ -1,5 +1,11 @@
 # Release Notes
 
+## v0.16.0 (2026-12-26)
+
+### Features
+
+- add DevTools-style 3D Inspector tab with part targeting for Refine (2153961)
+
 ## v0.15.0 (2026-12-26)
 
 ### Features
