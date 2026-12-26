@@ -1,5 +1,15 @@
 # Release Notes
 
+## v0.13.0 (2026-12-26)
+
+### Features
+
+- schedule worker jobs by live remote capacity and rename --api-workers (a39f097)
+
+### Other
+
+- use api_workers in existing server tests (8a205da)
+
 ## v0.12.5 (2026-12-26)
 
 ### Fixes
