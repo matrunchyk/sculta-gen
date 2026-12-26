@@ -162,3 +162,89 @@ def test_server_pauses_job_when_worker_grace_expires(tmp_path: Path, monkeypatch
             assert final is not None
             assert final["status"] == "paused", final
             assert "grace window" in (final.get("status_note") or "").lower()
+
+
+def test_dispatch_waits_for_busy_healthy_worker_longer_than_grace():
+    """A busy healthy worker is not 'no healthy worker': queue behind it patiently."""
+    loop, _t = _loop_thread()
+    registry = WorkerRegistry(worker_wait_timeout_s=0.15, slot_wait_s=0.1)
+    _session, q = _register(registry, loop, worker_id="nick-codex", name="nick-codex")
+    stop = threading.Event()
+
+    def serve():
+        # First request holds the only slot for ~0.35s (> grace 0.15s), then both are answered.
+        first = _drain_request(loop, q, timeout=3.0)
+        assert first["type"] == "llm_request"
+        time.sleep(0.35)
+        registry.handle_message("nick-codex", {
+            "type": "llm_result", "request_id": first["request_id"],
+            "text": "first-ok", "response_model": "codex", "finish_reason": "stop",
+        })
+        deadline = time.time() + 5.0
+        while not stop.is_set() and time.time() < deadline:
+            try:
+                msg = _drain_request(loop, q, timeout=0.2)
+            except Exception:
+                continue
+            if isinstance(msg, dict) and msg.get("type") == "llm_request":
+                registry.handle_message("nick-codex", {
+                    "type": "llm_result", "request_id": msg["request_id"],
+                    "text": "second-ok", "response_model": "codex", "finish_reason": "stop",
+                })
+                return
+
+    threading.Thread(target=serve, daemon=True).start()
+    results: dict[str, object] = {}
+
+    def run(key: str):
+        try:
+            results[key] = registry.dispatch("any", [{"role": "user", "content": key}],
+                                             heartbeat_s=0.1, timeout=5.0).text
+        except Exception as e:  # noqa: BLE001
+            results[key] = e
+
+    t1 = threading.Thread(target=run, args=("first",))
+    t1.start()
+    time.sleep(0.05)  # let the first dispatch take the slot
+    t0 = time.time()
+    t2 = threading.Thread(target=run, args=("second",))
+    t2.start()
+    t1.join(timeout=10)
+    t2.join(timeout=10)
+    stop.set()
+    assert results.get("first") == "first-ok", results
+    assert results.get("second") == "second-ok", results
+    assert time.time() - t0 >= 0.2
+    loop.call_soon_threadsafe(loop.stop)
+
+
+def test_dispatch_explicit_slot_wait_still_caps_busy_wait():
+    loop, _t = _loop_thread()
+    registry = WorkerRegistry(worker_wait_timeout_s=0.15, slot_wait_s=0.1)
+    session, _q = _register(registry, loop, worker_id="busy", name="busy")
+    session.active = session.concurrency  # hold the only slot forever
+    t0 = time.time()
+    with pytest.raises(ProviderError, match="no healthy worker connected"):
+        registry.dispatch("any", [{"role": "user", "content": "hi"}], slot_wait_s=0.2)
+    assert 0.15 <= time.time() - t0 < 3.0
+    loop.call_soon_threadsafe(loop.stop)
+
+
+def test_busy_worker_disconnect_starts_reconnect_grace():
+    loop, _t = _loop_thread()
+    registry = WorkerRegistry(worker_wait_timeout_s=0.3, slot_wait_s=0.1)
+    session, _q = _register(registry, loop, worker_id="busy", name="busy")
+    session.active = session.concurrency
+
+    def drop():
+        time.sleep(0.4)  # longer than the grace window, while still busy
+        registry.unregister("busy")
+
+    threading.Thread(target=drop, daemon=True).start()
+    t0 = time.time()
+    with pytest.raises(WorkerUnavailableError, match="grace window"):
+        registry.dispatch("any", [{"role": "user", "content": "hi"}])
+    elapsed = time.time() - t0
+    # waited while busy (~0.4s), then the 0.3s grace window after the disconnect
+    assert 0.6 <= elapsed < 3.0, elapsed
+    loop.call_soon_threadsafe(loop.stop)

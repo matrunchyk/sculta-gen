@@ -497,8 +497,15 @@ class WorkerRegistry:
         self,
         wanted_backend: str | None,
         exclude: set[str],
-        deadline: float,
+        deadline: float | None,
     ) -> tuple[WorkerSession | None, float | None]:
+        """Wait for a free slot on a healthy matching worker.
+
+        While matching healthy workers are connected but busy, keep waiting: a busy
+        worker is not an unavailable worker. ``deadline`` (explicit slot-wait cap)
+        bounds that wait when given; ``None`` means wait until a slot frees or every
+        matching healthy worker disconnects / goes on cooldown.
+        """
         with self._cond:
             while True:
                 now = time.time()
@@ -508,9 +515,10 @@ class WorkerRegistry:
                     chosen.active += 1
                     chosen.last_dispatch = now
                     return chosen, None
-                if not busy_healthy or now >= deadline:
+                if not busy_healthy or (deadline is not None and now >= deadline):
                     return None, min_cd
-                self._cond.wait(timeout=min(0.25, max(0.05, deadline - now)))
+                step = 0.25 if deadline is None else min(0.25, max(0.05, deadline - now))
+                self._cond.wait(timeout=step)
 
     def _matching_state_locked(
         self,
@@ -573,8 +581,11 @@ class WorkerRegistry:
     ) -> ProviderResult:
         """Dispatch an LLM request to a matching healthy worker with per-worker 429 failover."""
         wanted_backend, model_override = parse_worker_model_spec(model)
-        wait_budget = self._slot_wait_s if slot_wait_s is None else max(0.0, float(slot_wait_s))
-        wait_deadline = time.time() + wait_budget
+        # Only an explicit per-call slot_wait_s caps how long we queue behind busy
+        # healthy workers. By default a job waits for a free slot for as long as at
+        # least one healthy matching worker stays connected (the reconnect grace
+        # window applies only when no healthy matching worker is connected).
+        wait_deadline = None if slot_wait_s is None else time.time() + max(0.0, float(slot_wait_s))
         tried: set[str] = set()
         last_rl_err: RateLimitError | None = None
         last_err: ProviderError | None = None
