@@ -1,5 +1,11 @@
 # Release Notes
 
+## v0.14.0 (2026-12-26)
+
+### Features
+
+- add job refine iterations with user comments (a9a58bc)
+
 ## v0.13.0 (2026-12-26)
 
 ### Features
