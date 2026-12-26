@@ -120,7 +120,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--port", type=int, default=8000, help="server port (default 8000)")
     p.add_argument("--jobs-dir", default=os.environ.get("SCULTA_GEN_JOBS_DIR", "/data/jobs"),
                    help="server jobs directory (default /data/jobs)")
-    p.add_argument("--workers", type=int, default=2, help="server concurrent generation jobs (default 2)")
+    p.add_argument("--api-workers", type=int, default=None,
+                   help="with --serve: concurrent local/API generation jobs (default 2, or $SCULTA_GEN_API_WORKERS). "
+                        "Jobs with provider=worker are scheduled separately, up to the live healthy remote-worker capacity")
     p.add_argument("--auth-token", default=None,
                    help="with --serve: require this bearer/API token on API & WebSocket endpoints (else $SCULTA_GEN_AUTH_TOKEN; default open)")
     p.add_argument("--dashboard", action="store_true", default=None,
@@ -203,8 +205,12 @@ def main(argv: list[str] | None = None) -> int:
     if args.serve:
         import uvicorn
         from .server import create_app
-        os.environ["SCULTA_GEN_WORKERS"] = str(max(1, args.workers))
-        app = create_app(os.path.abspath(args.jobs_dir), dashboard=resolve_dashboard(args.dashboard), auth_token=args.auth_token)
+        app = create_app(
+            os.path.abspath(args.jobs_dir),
+            api_workers=args.api_workers,
+            dashboard=resolve_dashboard(args.dashboard),
+            auth_token=args.auth_token,
+        )
         uvicorn.run(app, host=args.host, port=args.port, log_level="info")
         return 0
 

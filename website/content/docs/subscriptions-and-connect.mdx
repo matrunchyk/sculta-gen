@@ -100,7 +100,6 @@ All CAD compilation, lint checks, Blender rendering, and output storage stay **o
       -v "$PWD/data:/data" \
       -e SCULTA_GEN_AUTH_TOKEN="$SCULTA_GEN_AUTH_TOKEN" \
       -e SCULTA_GEN_AUTO_PAUSE_ON_RATE_LIMIT=true \
-      -e SCULTA_GEN_WORKERS=3 \
       -e SCULTA_GEN_BLENDER_CONCURRENCY=1 \
       matrunchyk/sculta-gen:latest --serve --dashboard
 

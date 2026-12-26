@@ -120,10 +120,10 @@ Practical, copy-pasteable setups ranging from a single quick render to a multi-f
     Every `paused` and `queued` job persists its image and non-secret parameters in `request.json` under `SCULTA_GEN_JOBS_DIR/<job_id>/`. When the new container boots, the queue reloads automatically.
   </Accordion>
 
-  <Accordion title="How should I tune SCULTA_GEN_WORKERS vs SCULTA_GEN_BLENDER_CONCURRENCY?">
+  <Accordion title="How should I tune SCULTA_GEN_API_WORKERS vs SCULTA_GEN_BLENDER_CONCURRENCY?">
     Keep them decoupled:
 
-    - **`SCULTA_GEN_WORKERS`** controls how many jobs run the **LLM + CAD compile** loop in parallel (set to `3` or `4` when multiple API keys or friends are helping).
+    - **`SCULTA_GEN_API_WORKERS`** (CLI `--api-workers`) controls how many local/API jobs run the **LLM + CAD compile** loop in parallel (set to `3` or `4` when multiple API keys are available). Jobs with `provider=worker` ignore this limit and run concurrently up to the live healthy remote-worker capacity, which grows automatically when another worker connects.
     - **`SCULTA_GEN_BLENDER_CONCURRENCY`** caps simultaneous **headless Blender Cycles** processes (default `1`). Keeping it at `1` prevents CPU thrashing and RAM spikes on laptops/mini-PCs even when 4 LLM jobs run concurrently.
   </Accordion>
 </Accordions>
@@ -147,7 +147,7 @@ Practical, copy-pasteable setups ranging from a single quick render to a multi-f
   </Accordion>
 
   <Accordion title="How do multiple friends help drain my queue at the same time over ngrok?">
-    **You (host)** run the single `sculta-gen` server with `SCULTA_GEN_AUTH_TOKEN`, raise `SCULTA_GEN_WORKERS`, keep `SCULTA_GEN_BLENDER_CONCURRENCY=1`, and expose port `8000` with `ngrok` (or Cloudflare Tunnel / Tailscale):
+    **You (host)** run the single `sculta-gen` server with `SCULTA_GEN_AUTH_TOKEN`, keep `SCULTA_GEN_BLENDER_CONCURRENCY=1` (remote `provider=worker` jobs run concurrently up to the healthy capacity of connected workers, so each additional friend worker starts another queued job automatically), and expose port `8000` with `ngrok` (or Cloudflare Tunnel / Tailscale):
 
     ```bash
     export SCULTA_GEN_AUTH_TOKEN="$(openssl rand -hex 24)"
@@ -156,7 +156,7 @@ Practical, copy-pasteable setups ranging from a single quick render to a multi-f
       -v "$PWD/data:/data" \
       -e SCULTA_GEN_AUTH_TOKEN="$SCULTA_GEN_AUTH_TOKEN" \
       -e SCULTA_GEN_AUTO_PAUSE_ON_RATE_LIMIT=true \
-      -e SCULTA_GEN_WORKERS=4 \
+      -e SCULTA_GEN_API_WORKERS=2 \
       -e SCULTA_GEN_BLENDER_CONCURRENCY=1 \
       matrunchyk/sculta-gen:latest --serve --dashboard
 

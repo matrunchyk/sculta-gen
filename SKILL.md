@@ -12,7 +12,7 @@ Turn a single reference image (3D view or multi-view collage) into a parametric,
 docker run -d --name sculta-gen -p 8000:8000 \
   -v sculta-jobs:/data \
   -e OPENAI_API_KEY="$OPENAI_API_KEY" \
-  -e SCULTA_GEN_WORKERS=2 \
+  -e SCULTA_GEN_API_WORKERS=2 \
   -e SCULTA_GEN_BLENDER_CONCURRENCY=1 \
   matrunchyk/sculta-gen:latest --serve --dashboard
 ```

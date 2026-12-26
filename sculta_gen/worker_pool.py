@@ -383,6 +383,21 @@ class WorkerRegistry:
         if changed:
             self._notify_change()
 
+    def healthy_capacity(self, backend: str | None = None) -> int:
+        """Sum of concurrency of healthy workers, optionally only those matching *backend*.
+
+        Healthy means connected and not in a rate-limit cooldown. Busy workers still
+        count: this is total capacity, not free slots.
+        """
+        now = time.time()
+        with self._cond:
+            self._clear_expired_cooldowns_locked(now)
+            return sum(
+                w.concurrency
+                for w in self._workers.values()
+                if not w.closed and w.cooldown_until <= now and w.matches(backend)
+            )
+
     def list_workers(self) -> list[dict[str, Any]]:
         now = time.time()
         with self._cond:

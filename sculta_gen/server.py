@@ -15,6 +15,7 @@ import traceback
 import uuid
 from importlib.resources import files
 from pathlib import Path
+from typing import Callable
 from urllib.parse import urlparse, urlunparse
 
 from fastapi import Body, FastAPI, File, Form, HTTPException, Request, UploadFile, WebSocket, WebSocketDisconnect
@@ -35,7 +36,7 @@ from .providers import (
 )
 from .sculta_runner import EXPORT_FORMATS, ScultaNotFound, draw_blueprint, export_model, resolve_sculta, sculta_version
 from .tokens import OPEN_PRINCIPAL, ROOT_PRINCIPAL, TokenPrincipal, TokenStore, default_tokens_path
-from .worker_pool import WORKER_PROTOCOL_VERSION, WorkerRegistry, WorkerUnavailableError
+from .worker_pool import WORKER_PROTOCOL_VERSION, WorkerRegistry, WorkerUnavailableError, parse_worker_model_spec
 
 ALLOWED_FILES = {
     "model.glb": "model/gltf-binary",
@@ -612,7 +613,7 @@ def _is_provider_available(
 
 def create_app(
     jobs_root: str | None = None,
-    workers: int | None = None,
+    api_workers: int | None = None,
     dashboard: bool = False,
     auth_token: str | None = None,
     worker_cooldown_s: float = 900.0,
@@ -622,7 +623,12 @@ def create_app(
         os.environ["SCULTA_GEN_JOBS_DIR"] = jobs_root
     root_dir = os.path.abspath(jobs_dir())
     os.makedirs(root_dir, exist_ok=True)
-    n_workers = max(1, workers or int(os.environ.get("SCULTA_GEN_WORKERS", "2")))
+    if api_workers is None:
+        try:
+            api_workers = int(os.environ.get("SCULTA_GEN_API_WORKERS", "2"))
+        except ValueError:
+            api_workers = 2
+    n_api_workers = max(1, int(api_workers))
     dashboard = bool(dashboard)
     expected_auth = (env_get("SCULTA_GEN_AUTH_TOKEN") if auth_token is None else str(auth_token)).strip()
     if expected_auth:
@@ -648,12 +654,18 @@ def create_app(
             return OPEN_PRINCIPAL, False
         return None, False
 
+    dispatch_wake: dict[str, Callable[[], None]] = {}
+
     def _publish_workers() -> None:
         HUB.publish({
             "type": "workers_update",
             "workers": worker_registry.list_workers(),
             "summary": worker_registry.summary(),
         })
+        # A worker connected, disconnected, or changed health: re-evaluate queued jobs now.
+        wake = dispatch_wake.get("fn")
+        if wake is not None:
+            wake()
 
     worker_registry = WorkerRegistry(
         on_change=_publish_workers,
@@ -667,6 +679,9 @@ def create_app(
     pending: list[str] = []
     shutdown = False
     worker_threads: list[threading.Thread] = []
+    running_counts = {"api": 0, "worker": 0}
+    # wanted backend (None = any) for each running provider=worker job
+    running_worker_backends: list[str | None] = []
 
     def _queue_snapshot() -> dict:
         with cond:
@@ -681,7 +696,10 @@ def create_app(
             "updated_at": updated_at,
             "counts": counts,
             "pending": pending_len,
-            "workers": n_workers,
+            "api_workers": n_api_workers,
+            "remote_worker_capacity": worker_registry.healthy_capacity(),
+            "running_api_jobs": running_counts["api"],
+            "running_worker_jobs": running_counts["worker"],
         }
 
     def _publish_queue() -> dict:
@@ -714,40 +732,124 @@ def create_app(
         del job_id
         _set_queue_paused(True, reason=reason)
 
-    def _worker_loop() -> None:
-        while True:
+    def _wake_dispatcher() -> None:
+        with cond:
+            cond.notify_all()
+
+    dispatch_wake["fn"] = _wake_dispatcher
+
+    def _job_kind(job: dict, req: dict | None) -> tuple[str, str | None]:
+        prov = normalize_provider(str((job or {}).get("provider") or (req or {}).get("provider") or ""))
+        if prov != "worker":
+            return "api", None
+        model = str((job or {}).get("model") or (req or {}).get("model") or "")
+        backend, _override = parse_worker_model_spec(model)
+        return "worker", backend
+
+    def _worker_job_can_start(backend: str | None) -> bool:
+        capacity = worker_registry.healthy_capacity()
+        if capacity <= 0 or running_counts["worker"] >= capacity:
+            return False
+        if backend is not None:
+            matching = worker_registry.healthy_capacity(backend)
+            if matching <= 0:
+                return False
+            pinned = sum(1 for b in running_worker_backends if b == backend)
+            if pinned >= matching:
+                return False
+        return True
+
+    def _execute_job(jid: str, img_path: str, opts, d: str, kind: str, backend: str | None) -> None:
+        try:
+            try:
+                _run_job(jid, img_path, opts, d, on_rate_limit=_on_rate_limit)
+            except TypeError as _te:
+                if "on_rate_limit" not in str(_te):
+                    raise
+                _run_job(jid, img_path, opts, d)
+        finally:
             with cond:
-                while (q_state.get("paused") or not pending) and not shutdown:
-                    cond.wait(timeout=0.5)
+                if kind == "worker":
+                    running_counts["worker"] = max(0, running_counts["worker"] - 1)
+                    try:
+                        running_worker_backends.remove(backend)
+                    except ValueError:
+                        pass
+                else:
+                    running_counts["api"] = max(0, running_counts["api"] - 1)
+                cond.notify_all()
+            _publish_queue()
+
+    def _dispatcher_loop() -> None:
+        """Start queued jobs within two independent limits.
+
+        API/local jobs: at most ``n_api_workers`` running.
+        provider=worker jobs: at most the live healthy remote-worker capacity.
+        Jobs that cannot start yet stay in ``pending`` (status ``queued``).
+        """
+        while True:
+            started: list[tuple] = []
+            with cond:
+                while not shutdown:
+                    if q_state.get("paused") or not pending:
+                        cond.wait(timeout=0.5)
+                        continue
+                    break
                 if shutdown:
                     return
-                jid = pending.pop(0)
-                d = os.path.join(root_dir, jid)
-                if not os.path.isfile(os.path.join(d, "job.json")):
+                if q_state.get("paused"):
                     continue
-                try:
-                    job = _read_job(d)
-                except Exception:
-                    continue
-                if job.get("status") != "queued":
-                    continue
-                req = _read_request(d)
-                img_path, opts = _request_to_options(d, req, worker_registry=worker_registry) if req else (None, None)
-                if not img_path or not opts:
-                    _update_job(d, status="failed", stage="failed", finished_at=time.time(),
-                                error="missing request.json or input image")
-                    continue
-                _update_job(d, status="running", started_at=time.time(), stage="starting", status_note=None)
-            _publish_queue()
-            try:
-                try:
-                    _run_job(jid, img_path, opts, d, on_rate_limit=_on_rate_limit)
-                except TypeError as _te:
-                    if "on_rate_limit" not in str(_te):
-                        raise
-                    _run_job(jid, img_path, opts, d)
-            finally:
+                idx = 0
+                while idx < len(pending):
+                    jid = pending[idx]
+                    d = os.path.join(root_dir, jid)
+                    if not os.path.isfile(os.path.join(d, "job.json")):
+                        pending.pop(idx)
+                        continue
+                    try:
+                        job = _read_job(d)
+                    except Exception:
+                        pending.pop(idx)
+                        continue
+                    if job.get("status") != "queued":
+                        pending.pop(idx)
+                        continue
+                    req = _read_request(d)
+                    kind, backend = _job_kind(job, req)
+                    if kind == "worker":
+                        if not _worker_job_can_start(backend):
+                            idx += 1
+                            continue
+                    elif running_counts["api"] >= n_api_workers:
+                        idx += 1
+                        continue
+                    img_path, opts = _request_to_options(d, req, worker_registry=worker_registry) if req else (None, None)
+                    if not img_path or not opts:
+                        pending.pop(idx)
+                        _update_job(d, status="failed", stage="failed", finished_at=time.time(),
+                                    error="missing request.json or input image")
+                        continue
+                    pending.pop(idx)
+                    _update_job(d, status="running", started_at=time.time(), stage="starting", status_note=None)
+                    if kind == "worker":
+                        running_counts["worker"] += 1
+                        running_worker_backends.append(backend)
+                    else:
+                        running_counts["api"] += 1
+                    started.append((jid, img_path, opts, d, kind, backend))
+                # Nothing startable: wait for a completion, enqueue, or worker change.
+                if not started:
+                    cond.wait(timeout=0.5)
+            if started:
                 _publish_queue()
+                for item in started:
+                    t = threading.Thread(
+                        target=_execute_job,
+                        args=item,
+                        name=f"sculta-job-{item[0][:8]}",
+                        daemon=True,
+                    )
+                    t.start()
 
     # When auth is enabled, do not advertise the API surface via Swagger/ReDoc/OpenAPI
     # unless explicitly re-enabled with SCULTA_GEN_ENABLE_DOCS=1.
@@ -808,10 +910,9 @@ def create_app(
             for _ts, jid in to_enqueue:
                 if jid not in pending:
                     pending.append(jid)
-        for i in range(n_workers):
-            t = threading.Thread(target=_worker_loop, name=f"sculta-worker-{i}", daemon=True)
-            worker_threads.append(t)
-            t.start()
+        t = threading.Thread(target=_dispatcher_loop, name="sculta-dispatcher", daemon=True)
+        worker_threads.append(t)
+        t.start()
         with cond:
             cond.notify_all()
 
@@ -866,7 +967,8 @@ def create_app(
             "dashboard": dashboard,
             "auth_required": bool(expected_auth),
             "version": __version__,
-            "workers": n_workers,
+            "api_workers": n_api_workers,
+            "remote_worker_capacity": worker_registry.healthy_capacity(),
             "workers_online": w_sum["workers_online"],
             "workers_healthy": w_sum["workers_healthy"],
             "worker_backends": w_sum["backends_available"],

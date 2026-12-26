@@ -15,7 +15,7 @@ All `sculta-gen` settings use the canonical **`SCULTA_GEN_*`** prefix. Upstream 
 | `SCULTA_GEN_SERVER_URL` | — | Default `--server` URL for `sculta-gen connect` |
 | `SCULTA_GEN_DASHBOARD` | off | `1`, `true`, `yes`, or `on` enables `/dashboard` (`--dashboard` CLI flag wins) |
 | `SCULTA_GEN_JOBS_DIR` | `/data/jobs` | Persistent job storage directory (`--jobs-dir` overrides) |
-| `SCULTA_GEN_WORKERS` | `2` | Maximum concurrent generation jobs on the server (`--workers` overrides) |
+| `SCULTA_GEN_API_WORKERS` | `2` | Maximum concurrent local/API generation jobs on the server (`--api-workers` overrides). Jobs with `provider=worker` are not limited by this value: they run up to the live healthy remote-worker capacity (sum of `--concurrency` of healthy connected workers) |
 | `SCULTA_GEN_AUTO_PAUSE_ON_RATE_LIMIT` | `true` | Auto-pause the queue and return the job to `paused` when rate-limited (after worker failover) |
 | `SCULTA_GEN_WORKER_WAIT_TIMEOUT_S` | `180` | Seconds to wait for a healthy remote worker to connect or reconnect before pausing the job instead of failing it |
 | `SCULTA_GEN_OPENAI_BASE_URL` | — | Base URL for `provider=openai-compat` (e.g. `http://host.docker.internal:8765/v1`); falls back to standard `OPENAI_BASE_URL` |
