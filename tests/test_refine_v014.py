@@ -220,6 +220,9 @@ class FakeRunner:
         return {"faces": 6, "parts": 1, "instances": 1, "watertight": True, "glb_bytes": 8}
 
 
+_SCULTA_CALLS = {"n": 0}
+
+
 class Provider:
     name = "openai"
 
@@ -228,7 +231,9 @@ class Provider:
 
     def generate(self, system, messages, model, max_tokens=None, effort=None, on_progress=None):
         self.calls.append(messages[0]["content"][0]["text"])
-        return SCULTA_REPLY, {"input_tokens": 10, "output_tokens": 5, "total_tokens": 15}
+        _SCULTA_CALLS["n"] += 1
+        n = _SCULTA_CALLS["n"]
+        return F + f"sculta\na = box(1,1,1)\n# call {n}\n" + F, {"input_tokens": 10, "output_tokens": 5, "total_tokens": 15}
 
 
 def _install(monkeypatch, provider):
@@ -266,6 +271,10 @@ def test_refine_restores_checkpoints_and_injects_comment(tmp_path, monkeypatch):
     assert "steering wheel must be controllable" in prompt
     assert "SEPARATE named part" in prompt and "pivot" in prompt
     assert "iteration 4" in prompt
+    assert "Build on the previous successful script" in prompt
+    assert "Keep existing part names" in prompt
+    assert "SCULTA LANGUAGE REFERENCE START" in prompt
+    assert "Generation budgets" in prompt
     for it in (1, 2, 3):
         assert any(f"iter {it}: restored from checkpoint (skipping LLM call)" in l for l in logs)
     assert [r["iteration"] for r in m["iterations"]] == [1, 2, 3, 4]

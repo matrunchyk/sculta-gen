@@ -46,7 +46,7 @@ The **Inspector** tab on every job page is a DevTools-style element picker for 3
 ## Key Capabilities
 
 - **DevTools-style 3D Inspector:** Click parts in the viewport or scene tree, inspect materials and dimensions, isolate layers, and send selected parts to **Refine**.
-- **Iterative Refine with comments:** Ask for changes in plain language and add 1–3 iterations; finished iterations are restored from checkpoints, so only the new ones call the model.
+- **Iterative Refine with comments:** Ask for changes in plain language and add 1–3 iterations; finished iterations are restored from checkpoints, so only the new ones call the model. Refine builds on the previous successful script and keeps existing part names unless you explicitly ask for a redesign.
 - **Editable parametric CAD:** Clean `build.py` scripts via `sculta_dsl`, compiled with `sculta 0.5.1` inside a sandboxed subprocess (`python -I`, zero host secrets).
 - **Self-healing iteration loop:** World-space connectivity analysis and `sculta lint --scene --json` feed gaps and floating parts back into the next prompt.
 - **Headless Blender PBR & Cycles:** Per-node bevel, smooth normals, PBR polish, and 2×2 studio render sheets.
