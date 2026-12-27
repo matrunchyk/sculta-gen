@@ -1,5 +1,11 @@
 # Release Notes
 
+## v0.18.0 (2026-12-27)
+
+### Features
+
+- add optional Blender studio render toggle (#2) (e3a012a)
+
 ## v0.17.0 (2026-12-27)
 
 ### Features
