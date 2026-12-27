@@ -6,7 +6,7 @@
 
 **Turn one image into a game-ready, rigged 3D `.glb` — powered by API keys, your local CLI subscription, or friends helping over `ngrok`.**
 
-Parametric Python CAD → `sculta` 0.5.1 → headless Blender PBR → Three.js `rig.json`. **100% CPU-only.**
+Parametric Python CAD → `sculta` 0.5.1 → lightweight GLB + Cycles preview → Three.js `rig.json`. **100% CPU-only.**
 
 [![Docs](https://img.shields.io/badge/Docs-matrunchyk.github.io-0891b2?logo=nextdotjs&logoColor=white)](https://matrunchyk.github.io/sculta-gen/)
 [![Release](https://img.shields.io/github/v/release/matrunchyk/sculta-gen?logo=github)](https://github.com/matrunchyk/sculta-gen/releases)
@@ -39,7 +39,7 @@ The **Inspector** tab works like the element picker in browser DevTools, but for
 - **Iterative Refine with comments:** Not happy with a result? Write what to change in plain language (e.g. `steering wheel must be controllable as a separate named part`) and add 1–3 iterations. Finished iterations are restored from checkpoints, so only the new ones run. Refine builds on the previous successful script and keeps existing part names; vague requests such as “10x detailed” add detail within the configured `build.py` timeout and `.sculta` size budget. Ask explicitly for a redesign to replace the whole model. An unchanged result does not count as a new successful iteration.
 - **Editable parametric CAD:** Generates clean `build.py` scripts compiled with [sculta](https://github.com/wrong-nebula/sculta) 0.5.1 inside a sandboxed subprocess (`python -I`, zero host secrets, timeout `$SCULTA_GEN_BUILD_TIMEOUT_S` default 15 s, `.sculta` cap `$SCULTA_GEN_MAX_SCULTA_MB` default 4).
 - **Self-healing iteration loop:** Runs world-space connectivity analysis and `sculta lint --scene --json` every pass, feeding gaps and floating parts back into the prompt.
-- **Headless Blender PBR & Cycles:** Per-node bevel, smooth normals, PBR polish, and 2×2 studio render sheets (`STL`, `STEP`, `3MF`, `USDZ`, `OBJ`, and `SVG` blueprints on demand). Set `SCULTA_GEN_BLENDER_RENDER=false` to keep the post-processed GLB and skip only the Cycles studio render.
+- **Lightweight GLB & Cycles:** Preserve mesh instances, edit materials in glTF, and render 2×2 studio preview sheets (`STL`, `STEP`, `3MF`, `USDZ`, `OBJ`, and `SVG` blueprints on demand). Set `SCULTA_GEN_BLENDER_RENDER=false` to keep the post-processed GLB and skip only the Cycles studio render.
 - **Three.js rigging & dashboard:** Preserves pivots, hinges, slide/spin axes, emissive lights, and recolorable `paint_*` materials with live WebSocket streaming (no polling).
 - **Zero-API-cost subscriptions:** Use your `codex`, `claude`, or `agent` CLI subscription through `sculta-gen bridge` (Docker) or `--provider cli` (native) instead of pay-per-token API keys.
 - **Friends help over one tunnel:** `sculta-gen connect` turns friends' subscriptions into distributed workers over `ngrok`. Give each friend a scoped, revocable `sg_*` worker token, and worker/Blender pipelining keeps remote workers busy while jobs render.
@@ -55,6 +55,45 @@ docker run -d --name sculta-gen -p 8000:8000 \
 ```
 
 Open **[http://localhost:8000/dashboard](http://localhost:8000/dashboard)**, drop an image, and watch your 3D `.glb` build live.
+
+## GLB delivery and interactive controls
+
+The direct Sculta scene is the reference for pivots, shared buffers, material slots and surface metadata. A relaxed compile tries repair on a separate file. Selection requires complete topology measurements, improvement without regression, and preserved scene semantics. The current conservative gate permits winding changes on unannotated faces with unchanged coverage. A successful replacement retains the original as `vN.glb.direct`. Inspect `metrics.json → delivery.repair` for rejected changes, remaining defects and warnings. Mechanical and print jobs require validated topology on the relaxed path. A visual fallback may still have pre-existing defects.
+
+| Dashboard / multipart field | CLI switch | Default |
+|---|---|---|
+| `postprocess` | `--no-postprocess` disables the entire pass | on |
+| `cleanup` | `--no-cleanup` | on |
+| `polish_materials` | `--no-polish-materials` | on |
+| `studio_render` | `--no-studio-render` | on for generation, off for recovery |
+| `bevel` | `--bevel` | off |
+| `smooth_by_angle` | `--smooth-by-angle` | off |
+| `weighted_normals` | `--weighted-normals` | off |
+
+Existing jobs inherit omitted defaults. Settings are persisted in the browser and copied into the job request. A changed variant or mismatched artifact hash invalidates the processed checkpoint. `SCULTA_GEN_BLENDER_RENDER=false` takes precedence. A disabled preview can use native processing without Blender. If a requested studio pass fails, generation reports the raw fallback. Cycles reads a prepared copy. It never exports replacement geometry.
+
+Cleanup fills missing normals on compatible geometry. It keeps existing shading and avoids welding seams. Smooth and weighted shading operate per mesh resource with a 37° hard-edge guard. The optional bevel currently supports closed axis-aligned boxes with flat faces and no surface annotations or complex attributes. It skips transparent, small, thin or unsuitable geometry. The minimum effective thickness is 5 cm and the aspect ratio must be at least 0.06. The cut is capped at 2.5% of the shortest local edge or 15 mm. A box gains 32 triangles. Total added triangles including instances are capped at the smaller of 50,000 and 25% of the original scene, with a one-box allowance for tiny scenes. The processing budget allows 1 KiB of JSON overhead, 512 bytes per material and the explicit size of added attributes plus 512 bytes each. Rig injection allows measured extra metadata plus 1 KiB.
+
+Use unique names or exact paths such as `Cabinet/Left/Handle`. Motion axes are target-local in the authored Sculta frame. Conversion maps (x,y,z) to (x,z,−y) and preserves signed motion. Declare distinct material names for independent paint regions and light groups. An explicit `light.group` shares a switch. Inventory entries describe role, count, targets, kind, action, side, parent, attachment, group, evidence and uncertainty. Use an explicit empty rig for removal or `complete: true` for a replacement snapshot. Review `delivery.rig` for retained intent, unsupported bindings, unassigned emitters and pose warnings. A bounds warning can be legitimate for eccentric parts such as clock hands.
+
+### Recover a previous job locally
+
+```sh
+sculta-gen recover /path/to/job/out --out /path/to/new-result
+sculta-gen recover /path/to/job/out --out /path/to/new-preview --studio-render
+```
+
+Choose a new destination. Keep the original `metrics.json`, `model.sculta` and `iterations/` including selected source, evaluation and responses. Recovery recompiles the selected script without calling a model or executing the archived Python builder. It checks recorded digests when available. Legacy jobs without historical hashes cannot prove their original response bytes. The old DSL sometimes serialized a group and pivot as a tuple string on instances. Recovery corrects that exact syntax and checks the placed geometry against a fresh original compile. Missing declarations, changed targets and ambiguous identities require review. Existing jobs are never rewritten.
+
+For reproducible playback tests, from the repository root use a directory containing one subdirectory per recovered result. The harness loads both sidecar and embedded-only scenes and drives the dashboard handlers with Three.js.
+
+```sh
+work=$(mktemp -d)
+npm install --prefix "$work" --ignore-scripts three@0.170.0
+cp tests/playback.mjs "$work/"
+node "$work/playback.mjs" /path/to/recovered-results
+```
+
 
 ## 3 Ways to Power Generation
 

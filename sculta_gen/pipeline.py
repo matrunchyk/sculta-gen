@@ -19,7 +19,11 @@ from .builder import (SCULTA_CONCAT_LIST_LIMIT, SCULTA_FACES_PER_PART_LIMIT, SCU
                       normalize_builder_mode, run_build_py)
 from .connectivity import analyze_glb_connectivity, prompt_section, summarize
 from .providers import get_provider, normalize_provider
+from pathlib import Path
 from .rig import apply_rig_to_glb, extract_rig
+from .delivery import options, digest
+from .recovery import intent, deliver
+from .sculta_runner import normalize_lint_profile, sculta_version
 from .pricing import cost_breakdown, split_usage
 from .postprocess import (DEFAULT_TIMEOUT_S as BLENDER_TIMEOUT_S, blender_render_enabled, blender_version,
                           resolve_blender, run_blender_post)
@@ -58,6 +62,7 @@ class GenOptions:
     refinements: list[dict] = field(default_factory=list)
     # Set by the server when the user cancels the job (POST /jobs/{id}/cancel).
     cancel_event: threading.Event | None = None
+    post_options: dict = field(default_factory=dict)
 
 
 # ---------------------------------------------------------------- input image
@@ -267,6 +272,15 @@ def _hint(prompt: str) -> str:
     return ""
 
 RIG_INSTRUCTIONS = (
+    "Before authoring, inventory visible and explicitly requested mechanisms and color regions. "
+    "Include inventory in the rig JSON as a list of {role, count, side, parent, attachment, action, "
+    "kind, targets, group, uncertain, evidence}. Count independent targets. Use kind node or material, "
+    "action hinge, slide, spin, light, blink, paint or static. Set complete=true for a full replacement. Use exact root/child paths for repeated "
+    "nodes. Include static exclusions and flag uncertain evidence. Provide a complete snapshot every "
+    "revision, including an explicit empty rig for removed actions. Preserve prior working controls. "
+    "Check local axes and pivots, independent leaves, handles attached to their moving parent, "
+    "wheel centers, paired emitters, separate paint and fixed trim. Check clearance through travel. "
+    "Use light.group only for shared switches. Never infer switches from emission alone.\n"
     "Game-ready rig (always do this when it applies):\n"
     "- If the object naturally has movable or interactive parts (doors, hood, trunk, hatches, windows, mirrors, "
     "wipers, wheels, turret/boom/stick/bucket, drawers, lids, levers, rotors, ...), organize them as a clean "
@@ -284,7 +298,7 @@ RIG_INSTRUCTIONS = (
     "beacons and screens on dedicated named materials with emissive=(r,g,b) and optionally emissive_strength= "
     "(light_headlight, light_brake, beacon_amber, ...). To reuse a named material on another part, repeat its full "
     "arguments; mat(\"name\") alone creates a default material.\n"
-    "- After the closing fence of the " + FENCE + "sculta block, you may add one " + FENCE + "rig block with JSON "
+    "- After the closing fence of the " + FENCE + "sculta block, add one " + FENCE + "rig block with JSON "
     "listing the interactive nodes and materials, for example:\n"
     + FENCE + "rig\n"
     "{\n"
@@ -302,12 +316,12 @@ RIG_INSTRUCTIONS = (
     "  }\n"
     "}\n"
     + FENCE + "\n"
-    "  Node keys must be exact part or group names from your script, material keys exact mat(...) names. "
+    "  Node keys must be exact part or group paths (or unambiguous names) from your script, material keys exact mat(...) names. "
     "motion.type is hinge (degrees), slide (meters) or spin. Write every axis in SCULTA Z-UP coordinates "
     "(X right, Y depth, Z up), exactly as in your .sculta script, and set \"space\": \"sculta_z_up\"; the pipeline "
     "converts axes to glTF/Three.js Y-up itself. Angles follow the right-hand rule around the axis; use negative "
     "min/max or a \"-z\" axis for the opposite direction. If the object is purely static and has no paintable or "
-    "emissive materials, omit the rig block or write {}."
+    "emissive materials, write a static inventory and empty nodes and materials."
 )
 
 RIG_INSTRUCTIONS_PY = (RIG_INSTRUCTIONS
@@ -496,7 +510,7 @@ def prompt_repair(src: str, err: str, cheat: str, mode: str = "sculta", generate
 {src_label}:
 {src_body}
 
-Fix the error(s) and reply with exactly one {FENCE}python code block containing the complete corrected build.py (keep the model otherwise unchanged unless falling back to the last successful script), optionally followed by the {FENCE}rig JSON block if you had one (keep it consistent with the corrected script).
+Fix the error(s) and reply with exactly one {FENCE}python code block containing the complete corrected build.py (keep the model otherwise unchanged unless falling back to the last successful script), followed by the complete {FENCE}rig JSON block including inventory and all retained actions consistent with the corrected script.
 === SCULTA_DSL PYTHON API START ===
 {DSL_REFERENCE}
 === SCULTA_DSL PYTHON API END ===
@@ -515,7 +529,7 @@ Consult the language reference:
 {src_label}:
 {src_body}
 
-Fix the error(s) and reply with exactly one {FENCE}sculta code block containing the complete corrected script (keep the model otherwise unchanged unless falling back to the last successful script), optionally followed by the {FENCE}rig JSON block if you had one (keep it consistent with the corrected script). Consult the language reference:
+Fix the error(s) and reply with exactly one {FENCE}sculta code block containing the complete corrected script (keep the model otherwise unchanged unless falling back to the last successful script), followed by the complete {FENCE}rig JSON block including inventory and all retained actions consistent with the corrected script. Consult the language reference:
 === SCULTA LANGUAGE REFERENCE START ===
 {cheat}
 === SCULTA LANGUAGE REFERENCE END ==="""
@@ -552,7 +566,7 @@ Current {"build.py" if lang == "python" else "script"}:
 {src}
 {FENCE}
 
-Reply with exactly one {FENCE}{lang} code block containing the complete improved {"build.py" if lang == "python" else "script"} (based on the current script unless the user explicitly asked for a redesign), optionally followed by one {FENCE}rig JSON block describing its interactive nodes and materials.
+Reply with exactly one {FENCE}{lang} code block containing the complete improved {"build.py" if lang == "python" else "script"} (based on the current script unless the user explicitly asked for a redesign), followed by one complete {FENCE}rig JSON block describing its inventory, interactive nodes and materials.
 
 {rig}"""
 
@@ -683,33 +697,17 @@ def _annotate_costs(metrics: dict) -> None:
 
 
 # ---------------------------------------------------------------- pipeline
-def _apply_rig(best: dict, out: str, log: Callable[[str], None]) -> None:
-    """Inject rig metadata from the final iteration's response into model.glb and write rig.json."""
-    try:
-        rp = best.get("response")
-        if not rp or not os.path.exists(rp):
-            return
-        with open(rp) as f:
-            raw = extract_rig(f.read())
-        if not raw:
-            log("rig: no rig block in the final response (static model)")
-            return
-        rig = apply_rig_to_glb(os.path.join(out, "model.glb"), raw, os.path.join(out, "rig.json"), log=log)
-        if rig:
-            log(f"rig: wrote rig.json ({len(rig['nodes'])} nodes, {len(rig['materials'])} materials)")
-    except Exception as e:  # noqa: BLE001
-        log(f"rig: skipped ({type(e).__name__}: {e})")
-
-
 def _postprocess_iteration(raw_glb: str, post_glb: str, sheet: str, label: str, blender_bin: str | None,
-                          timeout: float, log: Callable[[str], None], cancel_event=None) -> dict:
+                          timeout: float, log: Callable[[str], None], cancel_event=None, post_options=None) -> dict:
     """One Blender pass on raw_glb -> post_glb (+ Cycles studio sheet replacing the sculta sheet).
 
     Never raises, except JobCanceledError when the job is canceled."""
     studio = sheet[:-4] + "_studio.png"
     try:
         kw = {"cancel_event": cancel_event} if _accepts_kwarg(run_blender_post, "cancel_event") else {}
-        render_png = studio if blender_render_enabled() else None
+        if _accepts_kwarg(run_blender_post, "post_options"):
+            kw["post_options"] = post_options
+        render_png = studio if blender_render_enabled() and options(post_options)["studio_render"] else None
         st = run_blender_post(raw_glb, post_glb, render_png, blender_bin=blender_bin, timeout=timeout, log=log, **kw)
     except JobCanceledError:
         if os.path.exists(studio):
@@ -874,7 +872,9 @@ def generate_model(image_path: str, opts: GenOptions,
     try:
         max_sculta_bytes = configured_max_sculta_bytes()
         env_build_timeout = configured_build_timeout_s()
-        studio_render = blender_render_enabled()
+        settings = options(opts.post_options)
+        studio_render = settings["studio_render"] and blender_render_enabled()
+        settings["studio_render"] = studio_render
     except ValueError as e:
         raise GenerationError(str(e)) from None
     if opts.build_timeout is None:
@@ -891,6 +891,7 @@ def generate_model(image_path: str, opts: GenOptions,
         prov_kwargs["registry"] = opts.extra["worker_registry"]
     provider = get_provider(provider_name, **prov_kwargs)
     runner = ScultaRunner(opts.sculta_bin)
+    runner.profile = normalize_lint_profile(opts.lint_profile)
     cancel_event = opts.cancel_event
     runner.cancel_event = cancel_event
 
@@ -911,14 +912,18 @@ def generate_model(image_path: str, opts: GenOptions,
     blender_ver = blender_version(blender_bin) if blender_bin else None
     if blender_bin and not blender_ver:
         blender_bin = None
-    post_active = post_requested and bool(blender_bin)
+    post_active = post_requested and (not studio_render or bool(blender_bin))
+    variant = {"format": 2, "enabled": post_active, "options": settings if post_active else dict.fromkeys(settings, False), "blender": blender_ver,
+               "profile": runner.profile, "sculta": sculta_version(runner.binary)}
     log(f"input normalized: {img_info.get('source_size')} -> {img_info.get('normalized_size')}; "
         f"sculta={runner.binary}; iterations={opts.iters}; builder={builder_mode}")
-    if post_requested and not blender_bin:
+    if post_requested and studio_render and not blender_bin:
         log("WARNING: Blender post-process requested but no working 'blender' binary was found; "
             "falling back to the raw sculta GLB and sculta renders")
+    elif post_active and not studio_render:
+        log(f"Native GLB processing: {settings}. Cycles studio render disabled")
     elif post_active:
-        log(f"Blender post-process enabled (Blender {blender_ver}): bevel + smooth normals + PBR polish"
+        log(f"Blender post-process enabled (Blender {blender_ver}): {settings}"
             + (" + Cycles CPU studio render per iteration" if studio_render
                else "; Cycles studio render disabled (SCULTA_GEN_BLENDER_RENDER)"))
     else:
@@ -929,10 +934,10 @@ def generate_model(image_path: str, opts: GenOptions,
         "input_mode": opts.input_mode, "prompt_hint": opts.prompt or None, "effort": opts.effort,
         "max_tokens": opts.max_tokens, "requested_iterations": opts.iters, "image": img_info,
         "sculta": runner.binary, "builder_mode": builder_mode, "iterations": [], "usage_total": {},
-        "status": "running", "postprocess": post_requested,
+        "status": "running", "postprocess": post_requested, "variant": variant,
         "postprocess_stats": {"requested": post_requested, "applied": False, "blender_available": bool(blender_bin),
                               "blender_version": blender_ver,
-                              "fallback_reason": ("blender not available" if post_requested and not blender_bin
+                              "fallback_reason": ("blender not available" if post_requested and studio_render and not blender_bin
                                                   else None)},
     }
     metrics_path = os.path.join(out, "metrics.json")
@@ -1093,6 +1098,14 @@ def generate_model(image_path: str, opts: GenOptions,
         return os.path.join(itdir, name)
 
     def iteration_done(e: dict) -> bool:
+        if e.get("variant") != variant and (e.get("variant") or post_active or e.get("post_glb_file") or variant["sculta"]):
+            return False
+        for key,sha in e.get("hashes",{}).items():
+            file = entry_path(e,key)
+            if not file or not _nonempty(file) or digest(file) != sha:
+                return False
+        if e.get("postprocess_stats") and not e["postprocess_stats"].get("ok"):
+            return False
         if not e.get("analyzed", True):
             return False
         if post_active and not e.get("postprocessed"):
@@ -1170,8 +1183,8 @@ def generate_model(image_path: str, opts: GenOptions,
             lint = _lint_unavailable_safe()
         pp = e.get("postprocess_stats") if isinstance(e.get("postprocess_stats"), dict) else None
         post_glb = entry_path(e, "post_glb_file", f"v{it}_post.glb")
-        model_glb = post_glb if (pp and pp.get("ok") and _nonempty(post_glb)) else glb
-        if pp is None and _nonempty(post_glb) and e.get("postprocessed"):
+        model_glb = post_glb if (post_active and pp and pp.get("ok") and _nonempty(post_glb)) else glb
+        if pp is None and post_active and e.get("post_glb_file") and _nonempty(post_glb) and e.get("postprocessed"):
             pp = {"ok": True}
             model_glb = post_glb
         hero_ok = bool(e.get("hero_rendered", True)) and _nonempty(hero)
@@ -1183,6 +1196,7 @@ def generate_model(image_path: str, opts: GenOptions,
         set_best_prev(it, spath, glb, model_glb, pp, hero, hero_ok, sheet, sheet_ok, resp, mode, build_py, conn, lint)
         ckpt["iterations"][str(it)] = {k: v for k, v in e.items() if k != "legacy"}
         ckpt["iterations"][str(it)]["rec"] = {k: v for k, v in rec.items() if k != "restored_from_checkpoint"}
+        best["feedback"] = json.dumps(rec.get("rig",{}))[:16000]
         save()
 
     try:
@@ -1225,6 +1239,8 @@ def generate_model(image_path: str, opts: GenOptions,
                                                 max_sculta_bytes=max_sculta_bytes,
                                                 current_sculta_bytes=prev_sculta_bytes)
                     user_block = refinement_prompt_section(opts.refinements, it)
+                    if best.get("feedback"):
+                        refine_text += "\nCorrect these rig issues and preserve other controls: " + best["feedback"]
                     if user_block:
                         refine_text = refine_text + "\n" + user_block
                         log(f"iter {it}: applying user refinement request")
@@ -1258,6 +1274,7 @@ def generate_model(image_path: str, opts: GenOptions,
                         ok, err, info = False, same, None
                         log(f"iter {it}: rejected unchanged result ({same.split(';')[0]})")
 
+                last_intent = extract_rig(text) or {}
                 repairs = 0
                 while not ok and repairs < opts.max_repairs:
                     repairs += 1
@@ -1281,10 +1298,13 @@ def generate_model(image_path: str, opts: GenOptions,
                             refinement_block=refinement_prompt_section(opts.refinements, it),
                             build_timeout=build_timeout,
                             max_sculta_bytes=max_sculta_bytes,
-                            current_sculta_bytes=prev_sculta_bytes)}]}], f"v{it}_repair{repairs}",
+                            current_sculta_bytes=prev_sculta_bytes) + "\nRetain and revalidate the complete rig: " +
+                            json.dumps(last_intent)[:16000]}]}], f"v{it}_repair{repairs}",
                         f"iter {it} repair {repairs}")
                     with open(os.path.join(itdir, f"v{it}_repair{repairs}_response.txt"), "w") as f:
                         f.write(rtext)
+                    if extract_rig(rtext) is not None:
+                        last_intent = extract_rig(rtext)
                     bok, berr, target, src, binfo = author(rtext, it, f"v{it}_repair{repairs}",
                                                           f"iter {it} repair {repairs}")
                     mode = binfo["mode"]
@@ -1334,6 +1354,13 @@ def generate_model(image_path: str, opts: GenOptions,
                 sheet = os.path.join(itdir, f"v{it}_sheet.png")
                 hero_ok = bool(saved.get("hero_rendered", True)) and _nonempty(hero)
                 sheet_ok = _nonempty(sheet)
+                if saved.get("variant") != variant or saved.get("hashes"):
+                    ok,err,info = compile_logged(spath,glb,f"iter {it} revalidate")
+                    if not ok:
+                        raise GenerationError(err)
+                    resume_compiled = False
+                    for stale in (sheet,hero,os.path.join(itdir,f"v{it}_post.glb")):
+                        Path(stale).unlink(missing_ok=True)
             if not resume_compiled:
                 progress({"iteration": it, "stage": "rendering"})
                 hero = os.path.join(itdir, f"v{it}_hero.png")
@@ -1358,6 +1385,15 @@ def generate_model(image_path: str, opts: GenOptions,
                     "response_file": f"v{it}_repair{repairs}_response.txt" if repairs else f"v{it}_response.txt",
                 }
                 save_checkpoint()
+            raw_intent, diagnostics = intent(Path(itdir),it,repairs,glb,bool(refinement_prompt_section(opts.refinements,it)))
+            if raw_intent:
+                apply_rig_to_glb(glb,raw_intent,report=diagnostics,dry_run=True)
+            if diagnostics["issues"]:
+                log(f"iter {it}: rig review {diagnostics['issues'][:6]}")
+            rec["rig"] = diagnostics
+            rec["refined"] = bool(refinement_prompt_section(opts.refinements,it))
+            rec["source_sha256"] = digest(spath)
+            rec["selected_sha256"] = digest(glb)
             # connectivity on the raw sculta GLB: original node names, before bevels
             pp = None
             model_glb = glb
@@ -1367,6 +1403,8 @@ def generate_model(image_path: str, opts: GenOptions,
                 post_glb = os.path.join(itdir, f"v{it}_post.glb")
                 pp_kw = ({"cancel_event": cancel_event}
                          if _accepts_kwarg(_postprocess_iteration, "cancel_event") else {})
+                if _accepts_kwarg(_postprocess_iteration, "post_options"):
+                    pp_kw["post_options"] = settings
                 pp = _postprocess_iteration(glb, post_glb, sheet, f"iter {it}", blender_bin,
                                             float(opts.blender_timeout or BLENDER_TIMEOUT_S), log, **pp_kw)
                 if pp.get("ok"):
@@ -1407,7 +1445,7 @@ def generate_model(image_path: str, opts: GenOptions,
                            "strict_error": (info or {}).get("strict_error") if relaxed else None,
                            "warnings": warns, "glb": stats, "connectivity": conn,
                            "postprocess": pp, "lint": lint_brief,
-                           "repair": (info or {}).get("repair")}, f, indent=2)
+                           "rig":diagnostics,"variant":variant,"repair": (info or {}).get("repair")}, f, indent=2)
             rec.update({"hero_rendered": hero_ok, "sheet_rendered": sheet_ok,
                         "faces": stats.get("faces"), "parts": stats.get("parts"),
                         "instances": stats.get("instances"),
@@ -1437,7 +1475,7 @@ def generate_model(image_path: str, opts: GenOptions,
                        "hero_file": f"v{it}_hero.png", "sheet_file": f"v{it}_sheet.png"}
                 ckpt["iterations"][str(it)] = _ce
             _ce.pop("legacy", None)
-            _ce.update({"mode": mode, "builder": mode, "repairs": repairs, "compiled": True, "rendered": True,
+            _ce.update({"variant": variant, "mode": mode, "builder": mode, "repairs": repairs, "compiled": True, "rendered": True,
                         "analyzed": True,
                         "postprocessed": bool(pp is not None) or not post_active,
                         "postprocess_stats": pp,
@@ -1448,11 +1486,19 @@ def generate_model(image_path: str, opts: GenOptions,
                         "src_file": os.path.basename(build_py) if build_py else f"v{it}.sculta",
                         "response_file": os.path.basename(resp),
                         "rec": dict(rec)})
+            _ce["hashes"] = {key:digest(entry_path(_ce,key)) for key in
+                             ("glb_file","post_glb_file","sheet_file","sculta_file","response_file")
+                             if _ce.get(key) and _nonempty(entry_path(_ce,key))}
+            best["feedback"] = json.dumps({"issues":diagnostics["issues"],
+                "unclassified_emitters":diagnostics.get("unclassified_emitters",[]),
+                "intent":raw_intent})[:16000]
             save_checkpoint()
 
         if best is None:
             raise GenerationError("no iteration produced a compilable .sculta model")
 
+        for name in ("model_raw.glb","preview_sheet.png","rig.json","build.py"):
+            (Path(out)/name).unlink(missing_ok=True)
         shutil.copyfile(best["glb"], os.path.join(out, "model.glb"))
         ppb = best.get("postprocess")
         applied = bool(ppb and ppb.get("ok") and best["glb"] != best.get("raw_glb"))
@@ -1489,10 +1535,29 @@ def generate_model(image_path: str, opts: GenOptions,
         shutil.rmtree(scratch_root, ignore_errors=True)
         if best["sheet"]:
             shutil.copyfile(best["sheet"], os.path.join(out, "preview_sheet.png"))
-        _apply_rig(best, out, log)
+
         metrics["final_iteration"] = best["iteration"]
-        metrics["glb"] = runner.inspect_glb(os.path.join(out, "model.glb"), os.path.join(out, "model.sculta"))
+
         frec = [r for r in metrics["iterations"] if r["iteration"] == best["iteration"]][0]
+        model = Path(out)/"model.glb"
+        raw, report = intent(Path(itdir),best["iteration"],frec.get("repairs",0),best["raw_glb"],bool(refinement_prompt_section(opts.refinements,best["iteration"])))
+        try:
+            stages = deliver(raw,report,best["raw_glb"],model,log)
+            repair = frec.get("repair") or {}
+            stages.update(direct=repair.get("direct",stages["selected"]),repair=repair)
+            metrics["delivery"] = stages
+            metrics["final_connectivity"] = analyze_glb_connectivity(str(model))
+            baseline = best.get("connectivity") or {}
+            final = metrics["final_connectivity"]
+            if any(final.get(k,0) > baseline.get(k,0) for k in ("connected_components","floating_count") if k in baseline):
+                raise GenerationError("Delivery increased disconnected components")
+            stages["source_sha256"] = digest(best["script"])
+            stages["compiled_with"] = "strict" if frec.get("strict") else "--no-strict"
+            if ppb:
+                pst.update({k:ppb.get(k) for k in ("skipped","normals","before","after")})
+        except (ValueError, KeyError) as exc:
+            raise GenerationError(f"Delivery validation failed: {exc}") from exc
+        metrics["glb"] = runner.inspect_glb(str(model), os.path.join(out,"model.sculta"))
         metrics["glb"]["strict"] = frec.get("strict")
         metrics["glb"]["warnings"] = frec.get("warnings")
         metrics["status"] = "completed"

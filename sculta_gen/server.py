@@ -263,7 +263,7 @@ def _update_job(d: str, **changes) -> dict:
 _ALLOWED_REQUEST_KEYS = (
     "provider", "model", "iters", "prompt", "input_mode", "effort",
     "max_tokens", "max_repairs", "max_image_size", "builder_mode",
-    "postprocess", "lint_profile", "base_url", "image_filename", "refinements",
+    "postprocess", "post_options", "lint_profile", "base_url", "image_filename", "refinements",
 )
 
 
@@ -309,6 +309,7 @@ def _request_to_options(d: str, req: dict, *, worker_registry: WorkerRegistry | 
         max_tokens=req.get("max_tokens") or None,
         max_image_size=int(req.get("max_image_size") or 1600),
         builder_mode=str(req.get("builder_mode") or "python"),
+        post_options=req.get("post_options") or {},
         postprocess=bool(True if req.get("postprocess") is None else req.get("postprocess")),
         lint_profile=req.get("lint_profile") or None,
         base_url=req.get("base_url") or None,
@@ -1213,6 +1214,12 @@ def create_app(
         max_image_size: int = Form(1600),
         builder_mode: str = Form("python"),
         postprocess: str = Form("true"),
+        cleanup: str = Form("true"),
+        polish_materials: str = Form("true"),
+        studio_render: str = Form("true"),
+        bevel: str = Form("false"),
+        smooth_by_angle: str = Form("false"),
+        weighted_normals: str = Form("false"),
         lint_profile: str = Form(""),
         paused: str = Form("false"),
         base_url: str = Form(""),
@@ -1240,6 +1247,14 @@ def create_app(
             raise HTTPException(status_code=400, detail="builder_mode must be python or sculta")
         try:
             pp = parse_bool(postprocess, True)
+            post_options = dict(
+                cleanup=parse_bool(cleanup, True),
+                polish_materials=parse_bool(polish_materials, True),
+                studio_render=parse_bool(studio_render, True),
+                bevel=parse_bool(bevel, False),
+                smooth_by_angle=parse_bool(smooth_by_angle, False),
+                weighted_normals=parse_bool(weighted_normals, False),
+            )
         except ValueError:
             raise HTTPException(status_code=400, detail="postprocess must be true or false") from None
         try:
@@ -1290,7 +1305,7 @@ def create_app(
             "max_repairs": max(0, max_repairs),
             "max_image_size": max_image_size,
             "builder_mode": bm,
-            "postprocess": pp,
+            "postprocess": pp, "post_options": post_options,
             "lint_profile": lp,
             "base_url": clean_base_url,
             "image_filename": image_filename,
@@ -1312,7 +1327,7 @@ def create_app(
             "created_at": time.time(),
             "updated_at": time.time(),
             "builder_mode": bm,
-            "postprocess": pp,
+            "postprocess": pp, "post_options": post_options,
         }
         _write_job(d, job)
         if start_paused:

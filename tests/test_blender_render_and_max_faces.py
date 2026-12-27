@@ -147,8 +147,8 @@ def test_pipeline_keeps_sculta_sheet_when_studio_render_disabled(tmp_path, monke
     assert Image.open(out / "preview_sheet.png").size == (32, 32)
     assert any("Cycles studio render disabled" in line for line in logs)
     assert not any("Cycles studio render failed" in line for line in logs)
-    argv = (tmp_path / "blender_argv.txt").read_text()
-    assert "--tiles-dir" not in argv
+    # Native processing no longer starts a render subprocess when preview is disabled.
+    assert not (tmp_path / "blender_argv.txt").exists()
 
 
 def test_invalid_blender_render_env_fails_generation(tmp_path, monkeypatch):

@@ -10,6 +10,7 @@ rotation senses are preserved when the axis vector is mapped the same way.
 
 rig.json and glTF extras are written in glTF / Three.js Y-up space.
 """
+
 from __future__ import annotations
 
 import json
@@ -90,7 +91,7 @@ def _axis_vector(axis) -> tuple[float, float, float] | None:
     if isinstance(axis, (list, tuple)) and len(axis) == 3:
         try:
             v = tuple(float(c) for c in axis)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             return None
         if all(math.isfinite(c) for c in v) and any(abs(c) > 1e-12 for c in v):
             return v
@@ -99,12 +100,13 @@ def _axis_vector(axis) -> tuple[float, float, float] | None:
 
 def _canonical_axis(v: tuple[float, float, float]):
     """Return ("x"|"y"|"z", sign) if v is axis-aligned, else the normalized vector."""
-    n = math.sqrt(sum(c * c for c in v))
-    u = tuple(c / n for c in v)
+    scale = max(map(abs, v))
+    n = math.hypot(*(c / scale for c in v))
+    u = tuple(c / scale / n for c in v)
     for i, name in enumerate(AXES):
-        if abs(abs(u[i]) - 1.0) < 1e-6:
+        if all(abs(c) < 1e-10 for j, c in enumerate(u) if i != j):
             return name, (1.0 if u[i] > 0 else -1.0)
-    return [round(c, 6) for c in u], 1.0
+    return [round(c, 10) for c in u], 1.0
 
 
 def convert_motion(motion: dict, space: str) -> dict | None:
@@ -129,6 +131,8 @@ def convert_motion(motion: dict, space: str) -> dict | None:
         except (KeyError, TypeError, ValueError):
             return None
 
+    if any(k in motion and num(k) is None for k in ("min", "max", "default", "speed")):
+        return None
     if mtype in ("hinge", "slide"):
         lo, hi, dflt = num("min"), num("max"), num("default")
         if lo is None and hi is None:
@@ -141,8 +145,16 @@ def convert_motion(motion: dict, space: str) -> dict | None:
                 dflt = -dflt
         if lo > hi:
             lo, hi = hi, lo
-        out.update({"min": lo, "max": hi, "unit": "deg" if mtype == "hinge" else "m",
-                    "default": dflt if dflt is not None else min(max(0.0, lo), hi)})
+        if lo == hi or (dflt is not None and not lo <= dflt <= hi):
+            return None
+        out.update(
+            {
+                "min": lo,
+                "max": hi,
+                "unit": "deg" if mtype == "hinge" else "m",
+                "default": dflt if dflt is not None else min(max(0.0, lo), hi),
+            }
+        )
     else:  # spin
         speed = num("speed")
         speed = 1.0 if speed is None else speed
@@ -160,14 +172,18 @@ def read_glb(path: str) -> tuple[dict, list[tuple[int, bytes]]]:
     magic, version, length = struct.unpack_from("<III", data, 0)
     if magic != GLB_MAGIC or version != 2:
         raise ValueError("not a glTF 2.0 GLB")
+    if length != len(data):
+        raise ValueError("Invalid GLB length")
     chunks = []
     off = 12
     end = min(length, len(data))
     while off + 8 <= end:
         clen, ctype = struct.unpack_from("<II", data, off)
-        chunks.append((ctype, data[off + 8: off + 8 + clen]))
+        if clen % 4 or off + 8 + clen > end:
+            raise ValueError("Invalid GLB chunk")
+        chunks.append((ctype, data[off + 8 : off + 8 + clen]))
         off += 8 + clen
-    if not chunks or chunks[0][0] != CHUNK_JSON:
+    if off != end or not chunks or chunks[0][0] != CHUNK_JSON:
         raise ValueError("GLB has no JSON chunk")
     gltf = json.loads(chunks[0][1].decode("utf-8"))
     return gltf, chunks[1:]
@@ -208,7 +224,7 @@ def _hex_color(v) -> str | None:
         try:
             rgb = [max(0, min(255, round(float(c) * (255 if float(c) <= 1.0 else 1)))) for c in v[:3]]
             return "#%02x%02x%02x" % tuple(rgb)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             return None
     return None
 
@@ -217,6 +233,8 @@ def _norm_light(v) -> dict | None:
     if not isinstance(v, dict):
         return None
     out: dict = {}
+    if isinstance(v.get("group"), str):
+        out["group"] = v["group"][:80]
     if isinstance(v.get("role"), str):
         out["role"] = v["role"][:40]
     c = _hex_color(v.get("color"))
@@ -224,8 +242,10 @@ def _norm_light(v) -> dict | None:
         out["color"] = c
     try:
         if v.get("intensity") is not None:
-            out["intensity"] = max(0.0, float(v["intensity"]))
-    except (TypeError, ValueError):
+            intensity = float(v["intensity"])
+            if math.isfinite(intensity) and intensity > 0:
+                out["intensity"] = intensity
+    except (TypeError, ValueError, OverflowError):
         pass
     mode = str(v.get("mode", "toggle")).lower()
     out["mode"] = mode if mode in ("toggle", "blink") else "toggle"
@@ -282,30 +302,71 @@ def normalize_rig(raw: dict) -> dict:
                 tags.append("emissive")
         item["tags"] = tags
         mats[name] = item
-    return {"version": RIG_VERSION, "space": "gltf_y_up", "source_space": space, "nodes": nodes, "materials": mats}
+    return {
+        "version": RIG_VERSION,
+        "space": "gltf_y_up",
+        "source_space": space,
+        "nodes": nodes,
+        "materials": mats,
+    }
 
 
-def _pick_node_indices(gltf: dict, name: str) -> list[int]:
-    """Nodes called name. A group and its mesh child can share a name: prefer the group(s)."""
-    nodes = gltf.get("nodes") or []
-    idx = [i for i, n in enumerate(nodes) if n.get("name") == name]
-    groups = [i for i in idx if nodes[i].get("children")]
-    return groups or idx
+def scene_index(g):
+    nodes = g.get("nodes", [])
+    children = {c for n in nodes for c in n.get("children", [])}
+    roots = (
+        g["scenes"][g.get("scene", 0)].get("nodes", [])
+        if g.get("scenes")
+        else [i for i in range(len(nodes)) if i not in children]
+    )
+    paths, index = {}, {}
+    stack = [(i, "") for i in roots]
+    while stack:
+        i, parent = stack.pop()
+        if i in paths:
+            raise ValueError("Non-tree scene")
+        node = nodes[i]
+        leaf = node.get("name", "")
+        path = (parent + "/" + leaf).lstrip("/")
+        paths[i] = path
+        for key in {path, leaf} - {""}:
+            index.setdefault(key, []).append(i)
+        stack.extend((j, path) for j in node.get("children", []))
+    return paths, index
+
+
+def _pick_node_indices(gltf: dict, name: str, index=None) -> list[int]:
+    if index is None:
+        _, index = scene_index(gltf)
+    ids = index.get(name, [])
+    if len(ids) <= 1:
+        return ids
+    # A wrapper and its own identically named primitive are one logical target.
+    groups = [i for i in ids if gltf["nodes"][i].get("children")]
+    if len(groups) == 1 and set(ids) - set(groups) <= set(gltf["nodes"][groups[0]]["children"]):
+        return groups
+    return []
 
 
 def _merge_extras(obj: dict, game: dict, tags: list[str]) -> None:
     extras = obj.get("extras")
     if not isinstance(extras, dict):
         extras = {}
-    extras["game"] = game
+    extras["game"] = {**(extras.get("game") if isinstance(extras.get("game"), dict) else {}), **game}
     if tags:
         prev = extras.get("tags") if isinstance(extras.get("tags"), list) else []
         extras["tags"] = prev + [t for t in tags if t not in prev]
     obj["extras"] = extras
 
 
-def apply_rig_to_glb(glb_path: str, raw_rig: dict | None, rig_json_path: str | None = None,
-                     log: Callable[[str], None] | None = None) -> dict | None:
+def apply_rig_to_glb(
+    glb_path: str,
+    raw_rig: dict | None,
+    rig_json_path: str | None = None,
+    log: Callable[[str], None] | None = None,
+    report=None,
+    dry_run=False,
+) -> dict | None:
     """Validate raw_rig against the GLB, convert axes, inject extras, write rig.json.
 
     Returns the written rig (glTF Y-up) or None when nothing matched / no rig given.
@@ -320,15 +381,40 @@ def apply_rig_to_glb(glb_path: str, raw_rig: dict | None, rig_json_path: str | N
         log(f"rig: cannot read GLB ({type(e).__name__}: {e})")
         return None
     rig = normalize_rig(raw_rig)
+    report = {} if report is None else report
+    paths, index = scene_index(gltf)
+    used = {
+        p["material"]
+        for i in paths
+        if "mesh" in gltf["nodes"][i]
+        for p in gltf["meshes"][gltf["nodes"][i]["mesh"]]["primitives"]
+        if "material" in p
+    }
+    issues = report.setdefault("issues", [])
+    requested = _entries(raw_rig.get("nodes"))
+    targets = {name: _pick_node_indices(gltf, name, index) for name in rig["nodes"]}
+    from collections import Counter
+
+    counts = Counter(i for ids in targets.values() for i in ids)
     matched_nodes: dict = {}
     dropped_nodes: list[str] = []
     for name, spec in rig["nodes"].items():
-        ids = _pick_node_indices(gltf, name)
-        if not ids:
+        ids = targets[name]
+        if "motion" in requested[name] and "motion" not in spec:
+            issues.append([name, "invalid motion"])
+        if not spec.get("tags") and not spec.get("motion") and not spec.get("light") and not spec.get("label"):
+            dropped_nodes.append(name)
+            continue
+        if not ids or counts[ids[0]] > 1:
+            issues.append([name, "ambiguous node" if name in index else "missing node"])
             dropped_nodes.append(name)
             continue
         game = {k: v for k, v in spec.items() if k != "tags"}
-        game["space"] = "gltf_y_up"
+        spec["target"] = name
+        spec["binding"] = {"index": ids[0], "path": paths[ids[0]]}
+        game.update(space="gltf_y_up", target=name)
+        if "motion" in spec and rest:
+            check_pose(gltf, rest[0][1], ids[0], name, spec["motion"], report)
         for i in ids:
             _merge_extras(gltf["nodes"][i], game, spec.get("tags") or [])
         matched_nodes[name] = spec
@@ -337,18 +423,95 @@ def apply_rig_to_glb(glb_path: str, raw_rig: dict | None, rig_json_path: str | N
     mats = gltf.get("materials") or []
     for name, spec in rig["materials"].items():
         ids = [i for i, m in enumerate(mats) if m.get("name") == name]
-        if not ids:
+        if len(ids) != 1 or (gltf.get("meshes") and ids[0] not in used):
+            issues.append([name, "missing material" if not ids else "ambiguous or unused material"])
             dropped_mats.append(name)
             continue
         game = {k: v for k, v in spec.items() if k != "tags"}
+        spec["binding"] = {"index": ids[0]}
+        game["target"] = name
         for i in ids:
             _merge_extras(mats[i], game, spec.get("tags") or [])
         matched_mats[name] = spec
-    log(f"rig: nodes matched={len(matched_nodes)} dropped={len(dropped_nodes)}"
+    log(
+        f"rig: nodes matched={len(matched_nodes)} dropped={len(dropped_nodes)}"
         + (f" ({', '.join(dropped_nodes[:8])})" if dropped_nodes else "")
         + f"; materials matched={len(matched_mats)} dropped={len(dropped_mats)}"
         + (f" ({', '.join(dropped_mats[:8])})" if dropped_mats else "")
-        + f"; source space={rig['source_space']}")
+        + f"; source space={rig['source_space']}"
+    )
+
+    def totals(nodes, materials):
+        all_specs = list(nodes.values()) + list(materials.values())
+        return dict(
+            nodes=len(nodes),
+            materials=len(materials),
+            motions=sum("motion" in x for x in nodes.values()),
+            lights=sum("light" in x or "emissive" in x.get("tags", []) for x in all_specs),
+            paints=sum("paintable" in x.get("tags", []) for x in all_specs),
+        )
+
+    report["declared"] = totals(rig["nodes"], rig["materials"])
+    report["declared"]["motions"] = sum("motion" in v for v in requested.values())
+    report["bound"] = totals(matched_nodes, matched_mats)
+    emitters = {i for i in used if any(mats[i].get("emissiveFactor", []))}
+    assigned = set()
+    for name, item in matched_mats.items():
+        i = item["binding"]["index"]
+        if item.get("light") or "emissive" in item["tags"]:
+            assigned.add(i)
+            if i not in emitters and not item.get("light", {}).get("color"):
+                issues.append([name, "no emitter or explicit light color"])
+    for item in matched_nodes.values():
+        if item.get("light"):
+            stack = [item["binding"]["index"]]
+            while stack:
+                node = gltf["nodes"][stack.pop()]
+                stack.extend(node.get("children", []))
+                if "mesh" in node:
+                    assigned.update(
+                        p["material"] for p in gltf["meshes"][node["mesh"]]["primitives"] if "material" in p
+                    )
+    report["unclassified_emitters"] = [mats[i].get("name") for i in sorted(emitters - assigned)]
+    report["emitter_materials"] = len(emitters)
+    report["dropped"] = {"nodes": dropped_nodes, "materials": dropped_mats}
+    for item in report.get("inventory", []):
+        if not isinstance(item, dict):
+            continue
+        keys = item.get("targets", [])
+        if not isinstance(keys, list):
+            continue
+        bound = matched_nodes if item.get("kind") != "material" else matched_mats
+        action = item.get("action")
+        hits = 0
+        for key in set(k for k in keys if isinstance(k, str)):
+            v = bound.get(key, {})
+            if action == "static":
+                if v.get("motion") or v.get("light") or "paintable" in v.get("tags", []):
+                    issues.append([key, "control on expected static part"])
+                hits += 1
+                continue
+            if (
+                item.get("parent")
+                and v
+                and "path" in v["binding"]
+                and v["binding"]["path"].rpartition("/")[0] != item["parent"]
+            ):
+                issues.append([key, "unexpected attachment parent"])
+            if item.get("group") and v.get("light") and v["light"].get("group") != item["group"]:
+                issues.append([key, "unexpected light group"])
+            if (
+                action
+                and action == v.get("motion", {}).get("type")
+                or action == "paint"
+                and "paintable" in v.get("tags", [])
+                or action in ("light", "blink", "toggle")
+                and "light" in v
+                and (action == "light" or action == v["light"]["mode"])
+            ):
+                hits += 1
+        if hits != item.get("count", len(keys)) or not hits or item.get("uncertain"):
+            issues.append([str(item.get("role", "unknown")), f"review inventory ({hits} targets)"])
     if not matched_nodes and not matched_mats:
         return None
     asset = gltf.setdefault("asset", {"version": "2.0"})
@@ -357,8 +520,12 @@ def apply_rig_to_glb(glb_path: str, raw_rig: dict | None, rig_json_path: str | N
         aex = {}
     aex["sculta_rig_version"] = RIG_VERSION
     asset["extras"] = aex
+    if dry_run:
+        return {"nodes": matched_nodes, "materials": matched_mats}
     try:
         write_glb(glb_path, gltf, rest)
+        if read_glb(glb_path) != (gltf, rest):
+            raise ValueError("Rig write failed round trip")
     except Exception as e:  # noqa: BLE001
         log(f"rig: cannot write GLB ({type(e).__name__}: {e})")
         return None
@@ -369,3 +536,35 @@ def apply_rig_to_glb(glb_path: str, raw_rig: dict | None, rig_json_path: str | N
             json.dump(out, f, indent=2)
         os.replace(tmp, rig_json_path)
     return out
+
+
+def check_pose(g, binary, root, name, motion, report):
+    """Measure in target-local space. Bounds are a diagnostic, never an inferred pivot."""
+    import numpy as np
+    from .connectivity import _accessor, _node_matrix, _transform
+
+    axis = np.array(_axis_vector(motion["axis"]))
+    stack = [(root, np.eye(4))]
+    lo, hi = np.full(3, np.inf), np.full(3, -np.inf)
+    while stack:
+        i, transform = stack.pop()
+        node = g["nodes"][i]
+        for c in node.get("children", []):
+            stack.append((c, transform @ _node_matrix(g["nodes"][c])))
+        if "mesh" not in node:
+            continue
+        for p in g["meshes"][node["mesh"]]["primitives"]:
+            pts = _transform(_accessor(g, binary, p["attributes"]["POSITION"]), transform)
+            lo, hi = np.minimum(lo, pts.min(0)), np.maximum(hi, pts.max(0))
+    if not np.isfinite(lo).all():
+        report["issues"].append([name, "no moving geometry"])
+        return
+    center = (hi + lo) / 2
+    distance = float(np.linalg.norm(np.cross(axis, center)))
+    report.setdefault("poses", {})[name] = dict(
+        axis=axis.tolist(), center_offset=distance, extent=(hi - lo).tolist()
+    )
+    if motion["type"] == "spin" and distance > 0.05 * np.linalg.norm(hi - lo):
+        report["issues"].append([name, "check off-axis spin center"])
+    if motion["type"] == "hinge" and distance > 0.55 * np.linalg.norm(hi - lo):
+        report["issues"].append([name, "check remote hinge origin"])

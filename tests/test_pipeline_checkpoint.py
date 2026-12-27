@@ -25,8 +25,8 @@ class FakeRunner:
     binary = "/fake/sculta"
 
     def compile_script(self, path, glb):
-        with open(glb, "wb") as f:
-            f.write(b"glTF-raw")
+        from sculta_gen.rig import write_glb
+        write_glb(str(glb), {"asset":{"version":"2.0"}}, [])
         return True, "", {}
 
     def render_hero(self, s, i, out):
@@ -146,8 +146,8 @@ def _fake_blender(monkeypatch, crash: bool):
         runs.append(label)
         if crash:
             raise KeyboardInterrupt("simulated container stop during Blender")
-        with open(post_glb, "wb") as f:
-            f.write(b"glTF-post")
+        from sculta_gen.rig import write_glb
+        write_glb(str(post_glb), {"asset":{"version":"2.0","generator":"mock-post"}}, [])
         return {"ok": True, "rendered": False, "postprocess_elapsed_s": 0.1}
 
     monkeypatch.setattr(pipeline, "_postprocess_iteration", post)
@@ -177,7 +177,7 @@ def test_crash_during_blender_resumes_without_llm(tmp_path, png, monkeypatch):
                in l for l in logs)
     assert m["status"] == "completed"
     assert (out / "iterations" / "v1_post.glb").exists()
-    assert (out / "model.glb").read_bytes() == b"glTF-post"
+    assert b"mock-post" in (out / "model.glb").read_bytes()
     assert all(ckpt(out)["iterations"][k]["postprocessed"] for k in ("1", "2"))
     assert len(m["calls"]) == 2
 
@@ -261,4 +261,27 @@ def test_legacy_folder_crashed_in_blender_runs_only_blender(tmp_path, png, monke
     m = generate_model(png, opts(out, iters=1, postprocess=True), log=logs.append)
     assert p2.calls == [] and runs == ["iter 1"]
     assert any("running Blender post-process" in l for l in logs)
-    assert m["status"] == "completed" and (out / "model.glb").read_bytes() == b"glTF-post"
+    assert m["status"] == "completed" and b"mock-post" in (out / "model.glb").read_bytes()
+
+
+def test_variant_and_corruption_invalidate_cached_output_without_regeneration(tmp_path, png, monkeypatch):
+    out = tmp_path / "variant"
+    provider = Provider()
+    install(monkeypatch, provider, blender=True)
+    passes = _fake_blender(monkeypatch, crash=False)
+    request = opts(out, iters=1, postprocess=True)
+    generate_model(png, request)
+    generate_model(png, request)
+    assert len(passes) == 1
+    request.post_options = {"weighted_normals": True}
+    generate_model(png, request)
+    assert len(passes) == 2
+    (out / "iterations" / "v1_post.glb").write_bytes(b"corrupted")
+    generate_model(png, request)
+    assert len(passes) == 3
+    request.postprocess = False
+    m = generate_model(png, request)
+    assert not m["postprocess_stats"]["applied"]
+    assert b"mock-post" not in (out / "model.glb").read_bytes()
+    assert not (out / "model_raw.glb").exists()
+    assert len(provider.calls) == 1

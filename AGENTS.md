@@ -14,7 +14,7 @@ Architecture, invariants, and workflow guide for coding agents working on `scult
 - `sculta_gen/builder.py` + `sculta_gen/assets/sculta_dsl.py` — sandboxed parametric Python runner (`python -I`, stripped env with zero secrets, timeout `$SCULTA_GEN_BUILD_TIMEOUT_S` default 15 s, `.sculta` output cap `$SCULTA_GEN_MAX_SCULTA_MB` default 4).
 - `sculta_gen/sculta_runner.py` — wraps Rust `sculta` binary (`eval`, `lint`, `convert --repair`, `export`, `draw --callouts`).
 - `sculta_gen/connectivity.py` — numpy world-space connected-component analyzer (Sculta Z-up) feeding floating-part reports back to the LLM.
-- `sculta_gen/postprocess.py` + `sculta_gen/assets/blender_post.py` — headless Blender cleanup, PBR polish, Cycles CPU render (guarded by `SCULTA_GEN_BLENDER_CONCURRENCY`; Cycles studio render can be turned off with `SCULTA_GEN_BLENDER_RENDER`).
+- `sculta_gen/postprocess.py` + `sculta_gen/assets/blender_post.py` — native GLB preparation in `delivery.py`, non-destructive recovery in `recovery.py`, Blender Cycles CPU preview (guarded by `SCULTA_GEN_BLENDER_CONCURRENCY`; Cycles studio render can be turned off with `SCULTA_GEN_BLENDER_RENDER`).
 - `sculta_gen/rig.py` — Z-up → glTF Y-up `rig.json` + `extras.game` / `extras.tags` (preserving `extras.sculta`).
 - `sculta_gen/server.py` + `sculta_gen/assets/dashboard.html` — FastAPI HTTP + pure WebSocket (`WS /ws`, `WS /ws/worker`) service, persistent paused/queued pool, optional `SCULTA_GEN_AUTH_TOKEN` middleware, and 3-page Three.js dashboard with live Workers strip and token prompt.
 
