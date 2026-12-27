@@ -220,6 +220,9 @@ class FakeRunner:
         return {"faces": 6, "parts": 1, "instances": 1, "watertight": True, "glb_bytes": 8}
 
 
+_SCULTA_CALLS = {"n": 0}
+
+
 class Provider:
     name = "openai"
 
@@ -228,7 +231,9 @@ class Provider:
 
     def generate(self, system, messages, model, max_tokens=None, effort=None, on_progress=None):
         self.calls.append(messages[0]["content"][0]["text"])
-        return SCULTA_REPLY, {"input_tokens": 10, "output_tokens": 5, "total_tokens": 15}
+        _SCULTA_CALLS["n"] += 1
+        n = _SCULTA_CALLS["n"]
+        return F + f"sculta\na = box(1,1,1)\n# call {n}\n" + F, {"input_tokens": 10, "output_tokens": 5, "total_tokens": 15}
 
 
 def _install(monkeypatch, provider):

@@ -412,8 +412,26 @@ def incremental_refine_guidance() -> str:
     )
 
 
+def _norm_model_text(text: str | None) -> str:
+    return (text or "").replace("\r\n", "\n").strip()
+
+
+def unchanged_from_last_success(src: str | None, sculta_text: str | None, prev: dict | None) -> str | None:
+    """If this attempt repeats the last successful script or .sculta, return a failure reason."""
+    if not prev:
+        return None
+    if _norm_model_text(src) and _norm_model_text(src) == _norm_model_text(prev.get("src")):
+        return ("the authored script is identical to the last successful model; "
+                "return a changed model, or fall back to the last successful script and edit it")
+    if (_norm_model_text(sculta_text) and prev.get("sculta")
+            and _norm_model_text(sculta_text) == _norm_model_text(prev.get("sculta"))):
+        return ("the generated .sculta is identical to the last successful model; "
+                "return a changed model, or fall back to the last successful script and edit it")
+    return None
+
+
 def _repair_context_block(last_successful_src: str | None, refinement_block: str,
-                          budgets: str, lang: str) -> str:
+                          budgets: str, last_successful_mode: str | None) -> str:
     parts = []
     if budgets:
         parts.append(budgets.rstrip())
@@ -421,19 +439,26 @@ def _repair_context_block(last_successful_src: str | None, refinement_block: str
         parts.append(refinement_block.strip())
         parts.append("Keep satisfying the user refinement request while fixing the error.")
     if last_successful_src and last_successful_src.strip():
+        last_lang = "python" if last_successful_mode == "python" else "sculta"
+        if last_successful_mode not in ("python", "sculta"):
+            last_lang = ""
         parts.append(
-            "Last successful script from the previous iteration. If the failed script abandoned this "
+            "Last successful script from the previous successful iteration. If the failed script abandoned this "
             "working model, exceeded the budgets, or cannot be repaired cleanly, fall back to this "
             "script and apply the requested change incrementally within the budgets:"
         )
-        parts.append(f"{FENCE}{lang}\n{last_successful_src.rstrip()}\n{FENCE}")
+        if last_lang:
+            parts.append(f"{FENCE}{last_lang}\n{last_successful_src.rstrip()}\n{FENCE}")
+        else:
+            parts.append(last_successful_src.rstrip())
     return ("\n\n".join(parts) + "\n\n") if parts else ""
 
 
 def prompt_repair(src: str, err: str, cheat: str, mode: str = "sculta", generated: str | None = None,
                   last_successful_src: str | None = None, refinement_block: str = "",
                   build_timeout: float | None = None, max_sculta_bytes: int | None = None,
-                  current_sculta_bytes: int | None = None) -> str:
+                  current_sculta_bytes: int | None = None,
+                  last_successful_mode: str | None = None) -> str:
     err_capped = _cap_text(err or "", REPAIR_ERR_MAX_CHARS)
     nums = error_lines(err)
     lines = src.splitlines()
@@ -441,8 +466,7 @@ def prompt_repair(src: str, err: str, cheat: str, mode: str = "sculta", generate
     timeout = configured_build_timeout_s() if build_timeout is None else float(build_timeout)
     cap = configured_max_sculta_bytes() if max_sculta_bytes is None else int(max_sculta_bytes)
     budgets = budget_prompt_section(timeout, cap, current_sculta_bytes)
-    lang = "python" if mode == "python" else "sculta"
-    extra = _repair_context_block(last_successful_src, refinement_block, budgets, lang)
+    extra = _repair_context_block(last_successful_src, refinement_block, budgets, last_successful_mode)
     if nums and mode != "python":
         show: set[int] = set()
         for n in nums[:5]:
@@ -1083,7 +1107,14 @@ def generate_model(image_path: str, opts: GenOptions,
             else:
                 with open(spath) as f:
                     prev_src = f.read()
-            prev = {"src": prev_src, "sheet": best["sheet"], "mode": mode, "connectivity": conn, "lint": lint}
+            sculta_text = ""
+            sculta_bytes = None
+            if spath and os.path.isfile(spath):
+                with open(spath) as f:
+                    sculta_text = f.read()
+                sculta_bytes = os.path.getsize(spath)
+            prev = {"src": prev_src, "sheet": best["sheet"], "mode": mode, "connectivity": conn, "lint": lint,
+                    "iteration": it, "sculta_path": spath, "sculta": sculta_text, "sculta_bytes": sculta_bytes}
 
     def restore_completed(it: int, e: dict) -> None:
         for r_ in prior_failed_recs:
@@ -1177,10 +1208,9 @@ def generate_model(image_path: str, opts: GenOptions,
                         {"type": "image", "path": ref}]}]
                 else:
                     system = SYSTEM_PY if prev["mode"] == "python" else SYSTEM
-                    prev_sculta_bytes = None
-                    prev_sculta = os.path.join(itdir, f"v{it - 1}.sculta")
-                    if os.path.isfile(prev_sculta):
-                        prev_sculta_bytes = os.path.getsize(prev_sculta)
+                    prev_sculta_bytes = prev.get("sculta_bytes")
+                    if prev_sculta_bytes is None and prev.get("sculta_path") and os.path.isfile(prev["sculta_path"]):
+                        prev_sculta_bytes = os.path.getsize(prev["sculta_path"])
                     refine_text = prompt_refine(prev["src"], it, opts.input_mode, opts.prompt,
                                                 prev["mode"], prev.get("connectivity"),
                                                 prev.get("lint"), cheat=cheat,
@@ -1210,6 +1240,16 @@ def generate_model(image_path: str, opts: GenOptions,
                         shutil.copyfile(target, spath)
                 else:
                     ok, err, info = False, berr, None
+                if ok:
+                    sculta_now = ""
+                    path_now = spath if os.path.isfile(spath) else target
+                    if path_now and os.path.isfile(path_now):
+                        with open(path_now) as f:
+                            sculta_now = f.read()
+                    same = unchanged_from_last_success(src, sculta_now, prev)
+                    if same:
+                        ok, err, info = False, same, None
+                        log(f"iter {it}: rejected unchanged result ({same.split(';')[0]})")
 
                 repairs = 0
                 while not ok and repairs < opts.max_repairs:
@@ -1222,15 +1262,15 @@ def generate_model(image_path: str, opts: GenOptions,
                         with open(target) as f:
                             gen = f.read()
                     last_ok = prev["src"] if prev else None
-                    prev_sculta_bytes = None
-                    if prev is not None:
-                        prev_sculta = os.path.join(itdir, f"v{it - 1}.sculta")
-                        if os.path.isfile(prev_sculta):
-                            prev_sculta_bytes = os.path.getsize(prev_sculta)
+                    last_mode = prev.get("mode") if prev else None
+                    prev_sculta_bytes = prev.get("sculta_bytes") if prev else None
+                    if prev_sculta_bytes is None and prev and prev.get("sculta_path") and os.path.isfile(prev["sculta_path"]):
+                        prev_sculta_bytes = os.path.getsize(prev["sculta_path"])
                     rtext = call(SYSTEM_PY if mode == "python" else SYSTEM, [{"role": "user", "content": [
                         {"type": "text", "text": prompt_repair(
                             src, err, cheat, mode, gen,
                             last_successful_src=last_ok,
+                            last_successful_mode=last_mode,
                             refinement_block=refinement_prompt_section(opts.refinements, it),
                             build_timeout=build_timeout,
                             max_sculta_bytes=max_sculta_bytes,
@@ -1244,10 +1284,19 @@ def generate_model(image_path: str, opts: GenOptions,
                     if bok:
                         ok, err, info = compile_logged(target, glb, f"iter {it} repair {repairs}")
                         if ok:
-                            shutil.copyfile(target, spath)
-                            shutil.copyfile(target, os.path.join(itdir, f"iter_{it:02d}.sculta"))
-                            if mode == "python":
-                                shutil.copyfile(binfo["build_py"], os.path.join(itdir, f"iter_{it:02d}_build.py"))
+                            sculta_now = ""
+                            if target and os.path.isfile(target):
+                                with open(target) as f:
+                                    sculta_now = f.read()
+                            same = unchanged_from_last_success(src, sculta_now, prev)
+                            if same:
+                                ok, err, info = False, same, None
+                                log(f"iter {it} repair {repairs}: rejected unchanged result ({same.split(';')[0]})")
+                            else:
+                                shutil.copyfile(target, spath)
+                                shutil.copyfile(target, os.path.join(itdir, f"iter_{it:02d}.sculta"))
+                                if mode == "python":
+                                    shutil.copyfile(binfo["build_py"], os.path.join(itdir, f"iter_{it:02d}_build.py"))
                     else:
                         ok, err, info = False, berr, None
 

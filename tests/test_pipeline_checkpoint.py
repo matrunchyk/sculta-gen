@@ -43,6 +43,9 @@ class FakeRunner:
         return {"faces": 6, "parts": 1, "instances": 1, "watertight": True, "glb_bytes": 8}
 
 
+_SCULTA_CALLS = {"n": 0}
+
+
 class Provider:
     """Records calls; fails (raises) on the call numbers listed in fail_on (1-based)."""
     name = "openai"
@@ -55,7 +58,9 @@ class Provider:
         self.calls.append(messages[0]["content"][0]["text"])
         if len(self.calls) in self.fail_on:
             raise WorkerUnavailableError("no healthy worker connected for backend 'any'")
-        return SCULTA_REPLY, {"input_tokens": 10, "output_tokens": 5, "total_tokens": 15}
+        _SCULTA_CALLS["n"] += 1
+        n = _SCULTA_CALLS["n"]
+        return F + f"sculta\na = box(1,1,1)\n# call {n}\n" + F, {"input_tokens": 10, "output_tokens": 5, "total_tokens": 15}
 
 
 def install(monkeypatch, provider, blender=False):

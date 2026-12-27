@@ -81,10 +81,17 @@ def configured_max_sculta_bytes() -> int:
     return n
 
 
+SANDBOX_FSIZE_FLOOR = 16 * 1024 * 1024
+
+
 def sandbox_fsize_limit(max_bytes: int) -> int:
-    """RLIMIT_FSIZE for the build.py sandbox; scales with the .sculta size cap."""
+    """RLIMIT_FSIZE for the build.py sandbox.
+
+    Keep at least the historical 16 MB floor, and scale up with larger caps so a
+    raised SCULTA_GEN_MAX_SCULTA_MB can still write past the cap and report size.
+    """
     cap = max(1, int(max_bytes))
-    return max(cap * 2, cap + 1)
+    return max(cap * 2, SANDBOX_FSIZE_FLOOR)
 
 
 def normalize_builder_mode(mode: str | None) -> str:

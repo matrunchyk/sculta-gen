@@ -24,6 +24,8 @@ from sculta_gen.pipeline import (
 
 F = chr(96) * 3
 PY_OK = F + "python\nfrom sculta_dsl import *\nbox('Body', (1, 1, 1))\n" + F
+PY_OK2 = F + "python\nfrom sculta_dsl import *\nbox('Body', (1.1, 1, 1))\n" + F
+PY_OK3 = F + "python\nfrom sculta_dsl import *\nbox('Body', (1.2, 1, 1))\n" + F
 PY_BAD = F + "python\nfrom sculta_dsl import *\nraise RuntimeError('broken refine')\n" + F
 
 
@@ -150,9 +152,11 @@ def test_env_budget_defaults_and_validation(monkeypatch):
 
 
 def test_sandbox_fsize_limit_scales_with_cap():
-    assert sandbox_fsize_limit(4 * 1024 * 1024) == 8 * 1024 * 1024
+    floor = 16 * 1024 * 1024
+    assert sandbox_fsize_limit(4 * 1024 * 1024) == floor
+    assert sandbox_fsize_limit(8 * 1024 * 1024) == floor
     assert sandbox_fsize_limit(32 * 1024 * 1024) == 64 * 1024 * 1024
-    assert sandbox_fsize_limit(100) == 200
+    assert sandbox_fsize_limit(100) == floor
 
 
 def test_run_build_py_honors_configured_size_cap(tmp_path, monkeypatch):
@@ -182,7 +186,7 @@ def test_refine_and_repair_prompts_in_pipeline(tmp_path, monkeypatch):
                                             builder_mode="python", postprocess=False))
     assert m["status"] == "completed" and m["final_iteration"] == 1
 
-    p2 = SeqProvider([PY_BAD, PY_OK])
+    p2 = SeqProvider([PY_BAD, PY_OK2])
     _install(monkeypatch, p2)
     refs = [{"from_iteration": 1, "to_iteration": 2, "comment": "make this cat 10x detailed",
              "created_at": 1.0}]
@@ -203,6 +207,73 @@ def test_refine_and_repair_prompts_in_pipeline(tmp_path, monkeypatch):
     assert "Generation budgets" in repair_prompt
     assert m["iteration"] if "iteration" in m else True
     assert "final_iteration" in m
+
+
+def test_prompt_repair_labels_last_success_in_its_own_builder_mode():
+    failed = "body = box(1,1,1)\n"
+    last = "from sculta_dsl import *\nbox('Seated_trunk', (1, 1, 1))\n"
+    out = prompt_repair(failed, "parse error", "cheat", mode="sculta",
+                        last_successful_src=last, last_successful_mode="python")
+    assert "```python\nfrom sculta_dsl import *" in out
+    assert "```sculta\nfrom sculta_dsl import *" not in out
+    unlabeled = prompt_repair(failed, "parse error", "cheat", mode="sculta",
+                              last_successful_src=last, last_successful_mode=None)
+    assert last.strip() in unlabeled
+    assert "```python\nfrom sculta_dsl import *" not in unlabeled
+    assert "```sculta\nfrom sculta_dsl import *" not in unlabeled
+
+
+def test_failed_iteration_uses_last_successful_sculta_size(tmp_path, monkeypatch):
+    png = tmp_path / "in.png"
+    png.write_bytes(_png())
+    out = tmp_path / "o"
+    p1 = SeqProvider([PY_OK, PY_BAD])
+    _install(monkeypatch, p1)
+    m = generate_model(str(png), GenOptions(provider="openai", model="m", out_dir=str(out), iters=2,
+                                            builder_mode="python", postprocess=False, max_repairs=0))
+    assert m["status"] == "completed"
+    assert m["final_iteration"] == 1
+    v1_bytes = (out / "iterations" / "v1.sculta").stat().st_size
+    # A failed iteration may still leave a partial/failed v2.sculta; the next refine must ignore it.
+    (out / "iterations" / "v2.sculta").write_text("failed = box(9,9,9)\n" + ("#" * 5000))
+
+    p2 = SeqProvider([PY_OK2, PY_OK3])
+    _install(monkeypatch, p2)
+    refs = [{"from_iteration": 2, "to_iteration": 3, "comment": "make this cat 10x detailed",
+             "created_at": 1.0}]
+    m = generate_model(str(png), GenOptions(provider="openai", model="m", out_dir=str(out), iters=3,
+                                            builder_mode="python", postprocess=False, refinements=refs))
+    assert m["final_iteration"] == 3
+    assert p2.calls, "expected a refine call after the failed iteration"
+    # Iteration 2 is retried first; last successful model is still v1, not the leftover v2.sculta.
+    assert f"Current successful model uses {v1_bytes} bytes" in p2.calls[0]
+    assert "failed = box(9,9,9)" not in p2.calls[0]
+
+
+def test_unchanged_refine_does_not_advance_final_iteration(tmp_path, monkeypatch):
+    png = tmp_path / "in.png"
+    png.write_bytes(_png())
+    out = tmp_path / "o"
+    p1 = SeqProvider([PY_OK])
+    _install(monkeypatch, p1)
+    m = generate_model(str(png), GenOptions(provider="openai", model="m", out_dir=str(out), iters=1,
+                                            builder_mode="python", postprocess=False))
+    assert m["final_iteration"] == 1
+
+    p2 = SeqProvider([PY_OK])  # identical script and generated .sculta
+    _install(monkeypatch, p2)
+    refs = [{"from_iteration": 1, "to_iteration": 2, "comment": "make this cat 10x detailed",
+             "created_at": 1.0}]
+    logs = []
+    m = generate_model(str(png), GenOptions(provider="openai", model="m", out_dir=str(out), iters=2,
+                                            builder_mode="python", postprocess=False, refinements=refs,
+                                            max_repairs=2),
+                       log=logs.append)
+    assert m["status"] == "completed"
+    assert m["final_iteration"] == 1
+    assert len(p2.calls) == 3  # initial + 2 repairs, all unchanged
+    assert any("identical to the last successful model" in c for c in p2.calls[1:])
+    assert any("rejected unchanged result" in line for line in logs)
 
 
 def test_legacy_budget_env_names_are_ignored(monkeypatch, tmp_path):
