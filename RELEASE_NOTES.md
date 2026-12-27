@@ -1,5 +1,11 @@
 # Release Notes
 
+## v0.20.0 (2026-12-27)
+
+### Features
+
+- refine visible detail by triangle cost and validate vehicle steering and rig controls (ddff63a)
+
 ## v0.19.0 (2026-12-27)
 
 ### Features
