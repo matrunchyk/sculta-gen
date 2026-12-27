@@ -81,9 +81,18 @@ Use unique names or exact paths such as `Cabinet/Left/Handle`. Motion axes are t
 ```sh
 sculta-gen recover /path/to/job/out --out /path/to/new-result
 sculta-gen recover /path/to/job/out --out /path/to/new-preview --studio-render
+sculta-gen recover /path/to/job/out --out /path/to/new-car --steering
 ```
 
 Choose a new destination. Keep the original `metrics.json`, `model.sculta` and `iterations/` including selected source, evaluation and responses. Recovery recompiles the selected script without calling a model or executing the archived Python builder. It checks recorded digests when available. Legacy jobs without historical hashes cannot prove their original response bytes. The old DSL sometimes serialized a group and pivot as a tuple string on instances. Recovery corrects that exact syntax and checks the placed geometry against a fresh original compile. Missing declarations, changed targets and ambiguous identities require review. Existing jobs are never rewritten.
+
+For vehicles, declare `steering: true` in the rig JSON, four independent wheel spin groups (`wheel_fl`, `wheel_fr`, `wheel_rl`, `wheel_rr`) and a separate `steering_wheel` with its spokes and hub. The viewer composes local wheel roll with up to 25° of steering on the front axle. The steering angle is a preview setting. It does not certify clearance or simulate vehicle dynamics. The rig stores the measured local rim pivot, axis and linked targets in `motion`. A static steering wheel stays fixed unless recovery explicitly requests `--steering`. Set `steering: false` to disable steering inference on fixed axles.
+
+Each refinement receives the previous raw scene’s triangle count and its eight most expensive meshes, including repeated instances. Use `circle_segments(radius, tolerance)` in Python to bound radial error in scene units. The generator requests additional visible details on every pass. It rejects a cost increase from changing only explicit numeric `segs` values unless the request calls for smoothing. This narrow check cannot judge arbitrary changes in visual quality.
+
+For linked steering, `delivery.rig.steering.clearance` reports potential contacts against stationary triangles, using rolling envelopes over ±25° with a margin. The next iteration receives the names of possible obstacles. Central shaft interfaces are recorded separately. A warning can be conservative, so the viewer retains the full steering range for inspection.
+
+Legacy recovery checks paired door and casement hinges, caster swivel and roll axes, scoped lens and rim ownership, and passive emission candidates. Inspect `delivery.rig` in `metrics.json` before using inferred bindings. A missing declaration does not prove a model is static. A passive candidate keeps its original emission.
 
 For reproducible playback tests, from the repository root use a directory containing one subdirectory per recovered result. The harness loads both sidecar and embedded-only scenes and drives the dashboard handlers with Three.js.
 

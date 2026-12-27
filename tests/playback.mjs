@@ -208,7 +208,63 @@ for (let [min, max, value] of [
   api.resetRig();
   assert(r.paints.every((p) => p.mats[0].mat.color.equals(trim.material.color)));
 }
-let stats = { jobs: 0, motions: 0, slides: 0, lights: 0, paints: 0, tires: 0, maxDrift: 0 };
+// Steering composes yaw with existing roll and rotates an off-origin rim in place.
+// GLB rotations are stored as float32. angleTo assumes unit quaternions.
+function angle(a,b) { return a.clone().normalize().angleTo(b.clone().normalize()); }
+function exerciseSteering(r, m) {
+  const fronts = m.links.filter(n => n.yawAxis);
+  assert.equal(fronts.length, 2);
+  const input = m.nodes[0];
+  const anchor = new T.Vector3(...m.spec.pivot);
+  const rest = anchor.clone().applyQuaternion(input.q0).add(input.p0);
+  const spin = r.motions.filter(x => fronts.includes(x.nodes[0]));
+  const other = r.motions.filter(x => x.type === "spin" && !spin.includes(x));
+  const steady = other.map(x => x.nodes[0].obj.quaternion.clone());
+  spin.forEach(x => x.playing = true);
+  let elapsed = 0;
+  for (const v of [m.min, m.min / 2, 0, m.max, 0]) {
+    api.applyMotion(m, v);
+    api.tickRig(r, 0.125, 0);
+    elapsed += 0.125;
+    const pos = anchor.clone().applyQuaternion(input.obj.quaternion).add(input.obj.position);
+    assert(pos.distanceTo(rest) < 1e-6);
+    for (const wheel of spin) {
+      const n = wheel.nodes[0];
+      const yaw = -25 * Math.PI / 180 * v / (v < 0 ? -m.min : m.max);
+      const q = new T.Quaternion().setFromAxisAngle(new T.Vector3(0,1,0),yaw)
+        .multiply(n.q0).multiply(new T.Quaternion().setFromAxisAngle(n.axis,elapsed*wheel.speed*2*Math.PI));
+      assert(angle(n.obj.quaternion,q) < 1e-5);
+      assert(n.obj.position.distanceTo(n.p0)<1e-8);
+      // A point on the axle should pivot around the hub without orbiting it.
+      const probe = n.axis.clone().applyQuaternion(n.q0).applyAxisAngle(new T.Vector3(0,1,0),yaw);
+      assert(n.axis.clone().applyQuaternion(n.obj.quaternion).distanceTo(probe)<1e-5);
+      for (const follower of n.followers) {
+        assert(angle(follower.obj.quaternion,n.obj.quaternion)<1e-6);
+        assert(follower.obj.position.distanceTo(n.p0)<1e-6);
+      }
+    }
+    other.forEach((x,i) => assert(angle(x.nodes[0].obj.quaternion,steady[i])<1e-6));
+  }
+  api.resetRig();
+  for (const n of [...fronts,input]) {
+    assert(angle(n.obj.quaternion,n.q0)<1e-6);
+    assert(n.obj.position.distanceTo(n.p0)<1e-6);
+  }
+}
+{
+  const car = new T.Group();
+  for (const target of ["left","right","rear","rim"]) {
+    const node = new T.Group();
+    node.userData.game = {target, motion: target === "rim" ? {
+      type:"hinge",axis:[0,.6,-.8],pivot:[.4,1,.3],min:-180,max:180,default:0,
+      steering:{limit:25, links:["left","right"].map(target=>({target,role:"front",axis:[0,-1,0]}))}
+    } : {type:"spin",axis:"x"}};
+    car.add(node);
+  }
+  const r = studio.rig = api.collectRig(car,null);
+  exerciseSteering(r,r.motions.find(m=>m.links));
+}
+let stats = { steering:0, beacons:0, casters:0, jobs: 0, motions: 0, slides: 0, lights: 0, paints: 0, tires: 0, maxDrift: 0 };
 for (let dir of process.argv[2] ? fs.readdirSync(process.argv[2]) : []) {
   let path = process.argv[2] + "/" + dir + "/";
   if (!fs.existsSync(path + "rig.json")) continue;
@@ -222,7 +278,31 @@ for (let dir of process.argv[2] ? fs.readdirSync(process.argv[2]) : []) {
     let r = (studio.rig = api.collectRig(scene, input));
     let expect = Object.values(rig.nodes).filter((v) => v.motion).length;
     assert.equal(r.motions.length, expect, dir);
+    for (const m of r.motions.filter(m=>m.spec.steering)) {
+      exerciseSteering(r,m);
+      if (!input) stats.steering++;
+    }
     if (input) continue;
+    for (const swivel of r.motions.filter(x=>x.type==="spin" && /caster/i.test(x.name) && x.nodes[0].axis.y===1)) {
+      const pin=swivel.nodes[0].obj;
+      const roll=r.motions.find(x=>x.type==="spin" && x.nodes[0].obj.parent===pin);
+      if (!roll) continue;
+      const axle=roll.nodes[0];
+      const offset=axle.obj.position.clone();
+      offset.y=0;
+      if (offset.length()<1e-6) continue;
+      assert(Math.abs(offset.normalize().dot(axle.axis.clone().applyQuaternion(axle.q0)))<1e-4);
+      const pivot=pin.getWorldPosition(new T.Vector3());
+      const radius=axle.obj.getWorldPosition(new T.Vector3()).distanceTo(pivot);
+      swivel.playing=roll.playing=true;
+      for(let i=0;i<8;i++){
+        api.tickRig(r,0.125,0);
+        assert(pin.getWorldPosition(new T.Vector3()).distanceTo(pivot)<1e-6);
+        assert(Math.abs(axle.obj.getWorldPosition(new T.Vector3()).distanceTo(pivot)-radius)<1e-6);
+      }
+      stats.casters++;
+      api.resetRig();
+    }
     stats.jobs++;
     stats.motions += expect;
     stats.lights += r.lights.length;
@@ -262,6 +342,14 @@ for (let dir of process.argv[2] ? fs.readdirSync(process.argv[2]) : []) {
         assert.equal(m.value, (m.min + m.max) / 2);
         assert.equal(slider["aria-valuetext"], row.children[1].textContent);
       }
+      if (m.spec.steering) {
+        for (const [i, v] of [[0,m.min],[2,m.max],[1,0]]) {
+          buttons.children[i].click();
+          raf.splice(0).forEach(fn=>fn(performance.now()+1000));
+          assert.equal(m.value,v);
+        }
+        continue;
+      }
       let actual = buttons.children;
       if (m.type === "slide") stats.slides++;
       let endpoints =
@@ -300,6 +388,16 @@ for (let dir of process.argv[2] ? fs.readdirSync(process.argv[2]) : []) {
       assert(m.value === m.spec.default);
     }
     for (let L of r.lights) {
+      const row = controls.find(x=>x.dataset.light===L.name);
+      const blink = row?.children.find(x=>x.tag==="button" && x.label==="Blink");
+      if (blink) {
+        stats.beacons++;
+        const mode=L.mats[0].mode;
+        blink.click();
+        assert(L.mats.every(x=>x.mode!==mode));
+        blink.click();
+        assert(L.mats.every(x=>x.mode===mode));
+      }
       L.on = false;
       api.applyLight(L);
       api.tickRig(r, 0.1, 1);

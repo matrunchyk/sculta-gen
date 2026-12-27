@@ -148,6 +148,11 @@ def test_retain_and_explicit_deletion(tmp_path):
     assert recovery.intent(tmp_path, 1, 1, src)[0] == raw
     file.write_text("```rig\n{}\n```")
     assert recovery.intent(tmp_path, 1, 1, src)[0] == {}
+    recovery.response(tmp_path, 1, 0).write_text(file.read_text())
+    file.write_text("no metadata")
+    raw_empty, report = recovery.intent(tmp_path, 1, 1, src)
+    assert raw_empty == {} and report["prior_intent"] == "explicitly empty"
+    assert not report["issues"]
     assert convert_motion({"type": "spin", "axis": [1, 2, 3]}, "sculta_z_up")["axis"] == pytest.approx(
         np.array([1, 3, -2]) / np.sqrt(14), abs=1e-6
     )
@@ -262,3 +267,27 @@ def test_light_paint_pbr(tmp_path):
     assert m[1]["extensions"]["KHR_materials_ior"]["ior"] == 1.48
     assert m[2]["pbrMetallicRoughness"]["metallicFactor"] == 0
     assert m[3:] == g["materials"][3:]
+
+
+def test_sampling_cost_and_density_only(tmp_path):
+    from sculta_gen.delivery import triangle_cost
+    from sculta_gen.pipeline import density_only
+    from sculta_gen.assets import sculta_dsl as dsl
+
+    assert "circle_segments" in dsl.__all__
+    for radius in (.001, .04, .35, 1):
+        n = dsl.circle_segments(radius, .002)
+        assert radius * (1 - np.cos(np.pi / n)) <= .002
+        assert n == 8 or radius * (1 - np.cos(np.pi / (n - 1))) > .002
+    with pytest.raises(ValueError):
+        dsl.circle_segments(1, 0)
+    a, b = tmp_path / "a.glb", tmp_path / "b.glb"
+    scene(a, instances=1)
+    scene(b, instances=2)
+    assert triangle_cost(b)["triangles"] == 24
+    assert triangle_cost(b)["largest"][0]["instances"] == 2
+    old, new = "cyl(1,1,segs=8)", "cyl(1,1,segs=16)"
+    assert density_only(old, new, a, b, "more detail")
+    assert not density_only(old, new, a, b, "згладити контур")
+    assert not density_only(old, new, b, a, "")
+    assert not density_only(old, new + " | move(1,0,0)", a, b, "")

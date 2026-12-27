@@ -29,7 +29,7 @@ __all__ = [
     "define_mat", "material", "mat_step", "part", "box", "cyl", "cylinder", "sphere", "cone", "torus",
     "pipe", "capsule", "extrude_poly", "prism", "tube", "revolve", "raw", "comment", "inst",
     "line_array", "ring_array", "rivets", "mirror_x", "track_loop", "emit", "build", "render",
-    "deg", "rad", "polar", "linspace", "sin", "cos", "tan", "sqrt", "pi", "atan2",
+    "circle_segments", "deg", "rad", "polar", "linspace", "sin", "cos", "tan", "sqrt", "pi", "atan2",
     "chain", "pipe_steps", "smooth_add", "smooth_cut", "smooth_intersect", "deform", "deform_step", "solidify",
     "solidify_step", "gear", "thread", "nurbs", "nurbs_tube", "facets", "loft", "ellipse2d", "rect2d", "circle2d",
     "slot2d", "offset2d", "union2d", "cut2d", "intersect2d", "fillet2d", "extrude_profile", "inset", "inset_step",
@@ -239,6 +239,17 @@ def box(name, size, pos=(0, 0, 0), rot=None, bevel=None, mat=None, group=None, p
     sx, sy, sz = _vec3(size, "size")
     return part(name, f"box({_num(sx)}, {_num(sy)}, {_num(sz)})", mat=mat, pos=pos, rot=rot, scale=scale,
                 bevel=bevel, group=group, pivot=pivot, extra_pipes=extra_pipes)
+
+
+def circle_segments(radius, tolerance):
+    """Minimum full-circle sides (at least 8) for a radial chord error in scene units."""
+    if not all(math.isfinite(x) and x > 0 for x in (radius, tolerance)):
+        raise ValueError("radius and tolerance must be positive finite lengths")
+    # r * (1 - cos(pi/n)) <= tolerance, stable for small tolerances.
+    angle = 2 * math.asin(math.sqrt(min(1, tolerance / radius) / 2))
+    if angle == 0:
+        raise ValueError("tolerance is too small")
+    return max(8, math.ceil(math.pi / angle))
 
 
 def cyl(name, r, h, pos=(0, 0, 0), rot=None, axis="z", segs=None, bevel=None, mat=None, group=None,

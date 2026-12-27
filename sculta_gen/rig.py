@@ -18,13 +18,15 @@ import math
 import os
 import re
 import struct
-from typing import Callable
+from collections.abc import Callable
 
 RIG_VERSION = 1
 GLB_MAGIC = 0x46546C67
 CHUNK_JSON = 0x4E4F534A
 FENCE = chr(96) * 3
-_BLOCK_RE = re.compile(re.escape(FENCE) + r"[ \t]*([A-Za-z0-9_-]*)[ \t]*\n(.*?)" + re.escape(FENCE), re.S)
+_BLOCK_RE = re.compile(
+    re.escape(FENCE) + r"[ \t]*([A-Za-z0-9_-]*)[ \t]*\n(.*?)" + re.escape(FENCE), re.DOTALL
+)
 
 AXES = ("x", "y", "z")
 MOTION_TYPES = ("hinge", "slide", "spin")
@@ -352,7 +354,10 @@ def _merge_extras(obj: dict, game: dict, tags: list[str]) -> None:
     extras = obj.get("extras")
     if not isinstance(extras, dict):
         extras = {}
-    extras["game"] = {**(extras.get("game") if isinstance(extras.get("game"), dict) else {}), **game}
+    extras["game"] = {
+        **(extras.get("game") if isinstance(extras.get("game"), dict) else {}),
+        **game,
+    }
     if tags:
         prev = extras.get("tags") if isinstance(extras.get("tags"), list) else []
         extras["tags"] = prev + [t for t in tags if t not in prev]
@@ -391,8 +396,68 @@ def apply_rig_to_glb(
         if "material" in p
     }
     issues = report.setdefault("issues", [])
+    from .rig_checks import caster_axes, emitters, rim_paint
+    from .steering import split_vehicle, steering
+
+    inventory = raw_rig.get("inventory", [])
+    protected = (
+        {k for k in (raw_rig.get("removed") or []) if isinstance(k, str)}
+        if isinstance(raw_rig.get("removed"), list)
+        else set()
+    )
+    for item in inventory if isinstance(inventory, list) else []:
+        if (
+            isinstance(item, dict)
+            and item.get("action") == "static"
+            and isinstance(item.get("targets"), list)
+        ):
+            protected.update(k for k in item["targets"] if isinstance(k, str))
     requested = _entries(raw_rig.get("nodes"))
+
+    def totals(nodes, materials):
+        all_specs = list(nodes.values()) + list(materials.values())
+        return dict(
+            nodes=len(nodes),
+            materials=len(materials),
+            motions=sum("motion" in x for x in nodes.values()),
+            lights=sum("light" in x or "emissive" in x.get("tags", []) for x in all_specs),
+            paints=sum("paintable" in x.get("tags", []) for x in all_specs),
+        )
+
+    report["declared"] = totals(rig["nodes"], rig["materials"])
+    report["declared"]["motions"] = sum("motion" in v for v in requested.values())
+    augment = not raw_rig.get("complete") and bool(
+        requested or raw_rig.get("materials") or raw_rig.get("source_space")
+    )
+    if (
+        rest
+        and raw_rig.get("infer_vehicle") is True
+        and not requested
+        and not protected
+        and not raw_rig.get("complete")
+    ):
+        layout = split_vehicle(gltf, rest[0][1], paths)
+        if layout:
+            from .rig_checks import vehicle_materials
+
+            order, groups = layout
+            report["split_axles"] = order
+            for key, group in groups.items():
+                group["motion"]["members"] = group.pop("members")
+                rig["nodes"][key] = {**group, "tags": ["movable", "wheel"]}
+                for child in group["motion"]["members"]:
+                    rig["nodes"][child] = {"tags": ["movable"]}
+            vehicle_materials(gltf, paths, rig["materials"])
+    emitters(gltf, paths, rig, report, protected, augment)
+    if augment:
+        rim_paint(gltf, paths, rig, report, protected)
+
     targets = {name: _pick_node_indices(gltf, name, index) for name in rig["nodes"]}
+    if rest:
+        if augment:
+            caster_axes(gltf, rest[0][1], paths, targets, rig["nodes"], report, protected)
+        if raw_rig.get("steering", not raw_rig.get("complete")) is True:
+            steering(gltf, rest[0][1], paths, targets, rig["nodes"], report, protected)
     from collections import Counter
 
     counts = Counter(i for ids in targets.values() for i in ids)
@@ -400,9 +465,14 @@ def apply_rig_to_glb(
     dropped_nodes: list[str] = []
     for name, spec in rig["nodes"].items():
         ids = targets[name]
-        if "motion" in requested[name] and "motion" not in spec:
+        if "motion" in requested.get(name, {}) and "motion" not in spec:
             issues.append([name, "invalid motion"])
-        if not spec.get("tags") and not spec.get("motion") and not spec.get("light") and not spec.get("label"):
+        if (
+            not spec.get("tags")
+            and not spec.get("motion")
+            and not spec.get("light")
+            and not spec.get("label")
+        ):
             dropped_nodes.append(name)
             continue
         if not ids or counts[ids[0]] > 1:
@@ -424,7 +494,12 @@ def apply_rig_to_glb(
     for name, spec in rig["materials"].items():
         ids = [i for i, m in enumerate(mats) if m.get("name") == name]
         if len(ids) != 1 or (gltf.get("meshes") and ids[0] not in used):
-            issues.append([name, "missing material" if not ids else "ambiguous or unused material"])
+            issues.append(
+                [
+                    name,
+                    "missing material" if not ids else "ambiguous or unused material",
+                ]
+            )
             dropped_mats.append(name)
             continue
         game = {k: v for k, v in spec.items() if k != "tags"}
@@ -441,18 +516,6 @@ def apply_rig_to_glb(
         + f"; source space={rig['source_space']}"
     )
 
-    def totals(nodes, materials):
-        all_specs = list(nodes.values()) + list(materials.values())
-        return dict(
-            nodes=len(nodes),
-            materials=len(materials),
-            motions=sum("motion" in x for x in nodes.values()),
-            lights=sum("light" in x or "emissive" in x.get("tags", []) for x in all_specs),
-            paints=sum("paintable" in x.get("tags", []) for x in all_specs),
-        )
-
-    report["declared"] = totals(rig["nodes"], rig["materials"])
-    report["declared"]["motions"] = sum("motion" in v for v in requested.values())
     report["bound"] = totals(matched_nodes, matched_mats)
     emitters = {i for i in used if any(mats[i].get("emissiveFactor", []))}
     assigned = set()
@@ -473,6 +536,19 @@ def apply_rig_to_glb(
                         p["material"] for p in gltf["meshes"][node["mesh"]]["primitives"] if "material" in p
                     )
     report["unclassified_emitters"] = [mats[i].get("name") for i in sorted(emitters - assigned)]
+    report["excluded_emitters"] = [
+        k
+        for k in report["unclassified_emitters"]
+        if report["emission"].get(k) == "declared static or excluded"
+    ]
+    report["passive_emitters"] = [
+        k for k in report["unclassified_emitters"] if report["emission"].get(k) == "passive candidate"
+    ]
+    report["unclassified_emitters"] = [
+        k
+        for k in report["unclassified_emitters"]
+        if k not in report["passive_emitters"] and k not in report["excluded_emitters"]
+    ]
     report["emitter_materials"] = len(emitters)
     report["dropped"] = {"nodes": dropped_nodes, "materials": dropped_mats}
     for item in report.get("inventory", []):
@@ -496,6 +572,7 @@ def apply_rig_to_glb(
                 and v
                 and "path" in v["binding"]
                 and v["binding"]["path"].rpartition("/")[0] != item["parent"]
+                and not (item["parent"] == "root" and "/" not in v["binding"]["path"])
             ):
                 issues.append([key, "unexpected attachment parent"])
             if item.get("group") and v.get("light") and v["light"].get("group") != item["group"]:
@@ -512,6 +589,8 @@ def apply_rig_to_glb(
                 hits += 1
         if hits != item.get("count", len(keys)) or not hits or item.get("uncertain"):
             issues.append([str(item.get("role", "unknown")), f"review inventory ({hits} targets)"])
+    if raw_rig.get("steering") is True and not report.get("steering"):
+        issues.append(["steering", "no verified wheel plane and paired front axle"])
     if not matched_nodes and not matched_mats:
         return None
     asset = gltf.setdefault("asset", {"version": "2.0"})
@@ -529,7 +608,12 @@ def apply_rig_to_glb(
     except Exception as e:  # noqa: BLE001
         log(f"rig: cannot write GLB ({type(e).__name__}: {e})")
         return None
-    out = {"version": RIG_VERSION, "space": "gltf_y_up", "nodes": matched_nodes, "materials": matched_mats}
+    out = {
+        "version": RIG_VERSION,
+        "space": "gltf_y_up",
+        "nodes": matched_nodes,
+        "materials": matched_mats,
+    }
     if rig_json_path:
         tmp = rig_json_path + ".tmp"
         with open(tmp, "w") as f:
@@ -541,6 +625,7 @@ def apply_rig_to_glb(
 def check_pose(g, binary, root, name, motion, report):
     """Measure in target-local space. Bounds are a diagnostic, never an inferred pivot."""
     import numpy as np
+
     from .connectivity import _accessor, _node_matrix, _transform
 
     axis = np.array(_axis_vector(motion["axis"]))
@@ -559,12 +644,19 @@ def check_pose(g, binary, root, name, motion, report):
     if not np.isfinite(lo).all():
         report["issues"].append([name, "no moving geometry"])
         return
-    center = (hi + lo) / 2
+    center = (hi + lo) / 2 - np.asarray(motion.get("pivot", [0, 0, 0]))
     distance = float(np.linalg.norm(np.cross(axis, center)))
     report.setdefault("poses", {})[name] = dict(
         axis=axis.tolist(), center_offset=distance, extent=(hi - lo).tolist()
     )
     if motion["type"] == "spin" and distance > 0.05 * np.linalg.norm(hi - lo):
-        report["issues"].append([name, "check off-axis spin center"])
+        from .rig_checks import clock_pair
+
+        if name in report.get("swivels", {}):
+            report["poses"][name]["offset_reason"] = "caster trail"
+        elif clock_pair(g, root, name, axis, lo, hi):
+            report["poses"][name]["offset_reason"] = "coaxial clock hands"
+        else:
+            report["issues"].append([name, "check off-axis spin center"])
     if motion["type"] == "hinge" and distance > 0.55 * np.linalg.norm(hi - lo):
         report["issues"].append([name, "check remote hinge origin"])

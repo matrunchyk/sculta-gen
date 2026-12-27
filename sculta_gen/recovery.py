@@ -71,6 +71,7 @@ def intent(folder, it, repairs, glb, changed=False):
                 response_sha256=digest(src),
                 inventory=raw.get("inventory") if isinstance(raw.get("inventory"), list) else [],
             )
+            empty_declaration = not raw
             if rev != it:
                 old = folder / f"v{rev}.glb"
                 if changed or not old.exists():
@@ -78,10 +79,114 @@ def intent(folder, it, repairs, glb, changed=False):
                     return None, report
                 raw = compatible(raw, old, glb, report)
             if attempt != repairs or rev != it:
-                report["issues"].append([src.name, "retained intent, review poses and assignments"])
+                if empty_declaration:
+                    report["prior_intent"] = "explicitly empty"
+                elif not raw.get("nodes") and not raw.get("materials") and report.get("prior_review"):
+                    report["prior_intent"] = "all previous bindings rejected"
+                else:
+                    report["issues"].append([src.name, "retained intent, review poses and assignments"])
             return raw, report
+    g, chunks = read_glb(str(glb))
+    paths, _ = scene_index(g)
+    candidates = [
+        path
+        for path in paths.values()
+        if re.search(
+            r"(?:^|[/_ ])(?:door|drawer|wheel|steering|sash|casement|tire|beacon|headlight|lamp|hinge|rotor)(?:$|[_ /])",
+            path,
+            re.IGNORECASE,
+        )
+    ]
+    report["undeclared_candidates"] = candidates
     report["issues"].append(["inventory", "no rig declaration, interaction unknown"])
+    if candidates and chunks and not changed and len(report["issues"]) == 1:
+        from .steering import split_vehicle
+
+        layout = split_vehicle(g, chunks[0][1], paths)
+        if layout:
+            report["inferred_vehicle"] = True
+            return {"space": "gltf_y_up", "infer_vehicle": True}, report
     return None, report
+
+
+def paired_leaves(old, current, specs):
+    """Match both leaves together. Require the same parent and a compatible
+    hinge line on each outer edge, with the panes attached to the moving groups."""
+    import numpy as np
+
+    from .connectivity import _node_matrix
+    from .steering import geometry
+
+    if not any(v.get("motion", {}).get("type") == "hinge" for v in specs.values()):
+        return {}
+    a, _ = read_glb(str(old))
+    b, ch = read_glb(str(current))
+    if not ch:
+        return {}
+    before, ia = scene_index(a)
+    after, ib = scene_index(b)
+    matches = {}
+    for key, spec in specs.items():
+        m = spec.get("motion", {})
+        if m.get("type") != "hinge" or m["axis"] != "y" or m["default"] != 0:
+            continue
+        if not re.search(r"(^door_(left|right)$|_(left|right)_casement$|_sash_[lr]$)", key):
+            continue
+        if len(ia.get(key, [])) != 1:
+            continue
+        i = ia[key][0]
+        parent = before[i].rpartition("/")[0]
+        leaf = key
+        if key not in ib and key.endswith(("_sash_l", "_sash_r")):
+            leaf = parent + "/sash_" + ("left" if key.endswith("_l") else "right")
+        if len(ib.get(leaf, [])) != 1:
+            continue
+        j = ib[leaf][0]
+        if after[j].rpartition("/")[0] != parent:
+            continue
+        previous = a["nodes"][i]
+        n = b["nodes"][j]
+        if not n.get("children") or not previous.get("children"):
+            continue
+        pieces = list(geometry(b, ch[0][1], j))
+        if not any(re.search("panel|glass|pane", name, re.IGNORECASE) for name, _ in pieces):
+            continue
+        matrix = _node_matrix(n)
+        pivot = matrix[:3, 3]
+        if not np.allclose(matrix[:3, :3], np.eye(3)):
+            continue
+        v = np.vstack([q for _, q in pieces])
+        span = np.ptp(v, axis=0)
+        if span[1] <= 0 or np.linalg.norm(pivot - _node_matrix(previous)[:3, 3]) > 0.25 * span[1]:
+            continue
+        direction = 0 if span[0] > span[2] else 2
+        width = span[direction]
+        if width <= 0 or span[2 - direction] > 0.5 * width:
+            continue
+        if min(abs(v[:, direction].min()), abs(v[:, direction].max())) > 0.05 * width:
+            continue
+        if not v[:, 2 - direction].min() <= 0.05 * width or v[:, 2 - direction].max() < -0.05 * width:
+            continue
+        sign = 1 if v[:, direction].mean() > 0 else -1
+        angle = m["min"] + m["max"]
+        if m["min"] * m["max"] != 0 or not 0 < abs(angle) <= 110:
+            continue
+        matches.setdefault((parent, direction), []).append((key, leaf, pivot, width, sign, angle))
+    restored = {}
+    for (_, dim), pair in matches.items():
+        if len(pair) != 2:
+            continue
+        l, r = sorted(pair, key=lambda row: row[2][dim])
+        if l[4] != 1 or r[4] != -1 or l[5] * r[5] >= 0:
+            continue
+        distance = r[2] - l[2]
+        if (
+            abs(distance[dim] - l[3] - r[3]) > 0.1 * l[3]
+            or np.linalg.norm(np.delete(distance, dim)) > 0.05 * l[3]
+        ):
+            continue
+        restored.update({k: target for k, target, *_ in pair})
+    return restored
 
 
 def compatible(raw, old, current, report):
@@ -154,10 +259,25 @@ def compatible(raw, old, current, report):
 
     a, b = signature(old), signature(current)
     result = normalize_rig(raw)
+    for key in ("inventory", "removed", "complete", "steering"):
+        if key in raw:
+            result[key] = raw[key]
+    pairs = paired_leaves(old, current, result["nodes"])
     for kind in ("nodes", "materials"):
         for name in list(result[kind]):
             sig = a(kind, name)
             if not sig or sig != b(kind, name):
+                if (
+                    kind == "nodes"
+                    and name in pairs
+                    and (name == pairs[name] or pairs[name] not in result[kind])
+                ):
+                    result[kind][pairs[name]] = result[kind].pop(name)
+                    report.setdefault("revalidated_pairs", {})[name] = pairs[name]
+                    continue
+                report.setdefault("prior_review", {})[name] = (
+                    "changed ownership or geometry" if b(kind, name) else "missing or ambiguous"
+                )
                 del result[kind][name]
                 report["issues"].append([name, "prior target changed or absent"])
     return result
@@ -184,7 +304,9 @@ def deliver(raw, report, baseline, model, log=print):
                     if (
                         extras["game"].get("target") != key
                         or any(
-                            extras["game"].get(k) != spec[k] for k in ("motion", "light", "label") if k in spec
+                            extras["game"].get(k) != spec[k]
+                            for k in ("motion", "light", "label")
+                            if k in spec
                         )
                         or not set(spec["tags"]) <= set(extras.get("tags", []))
                     ):
@@ -208,8 +330,9 @@ def restore_groups(text):
     """Recognize only the legacy DSL's exact inst(..., group="('path', (x, y, z))") form."""
     number = r"[-+0-9.eE]+"
     pattern = re.compile(
-        r"""^(\w+ = inst\(.*?, group=)"\('([\w ./-]+)', \((%s), (%s), (%s)\)\)"\)$""" % (number, number, number),
-        re.M,
+        r"""^(\w+ = inst\(.*?, group=)"\('([\w ./-]+)', \((%s), (%s), (%s)\)\)"\)$"""
+        % (number, number, number),
+        re.MULTILINE,
     )
     pivots = {}
 
@@ -268,7 +391,7 @@ def verify_regroup(original, corrected):
             raise ValueError("Regrouping created additional geometry")
 
 
-def recover(src, dst, runner, settings=None):
+def recover(src, dst, runner, settings=None, *, steering=False):
     it = load(src / "metrics.json")["final_iteration"]
     folder = src / "iterations"
     script = folder / f"v{it}.sculta"
@@ -296,8 +419,27 @@ def recover(src, dst, runner, settings=None):
                 raise ValueError(error)
             verify_regroup(pristine, base)
     raw, report = intent(
-        folder, it, ev.get("repairs", 0), base, bool(record.get("refined") or job.get("refinements"))
+        folder,
+        it,
+        ev.get("repairs", 0),
+        base,
+        bool(record.get("refined") or job.get("refinements")),
     )
+    if steering and raw:
+        # Explicit recovery request supersedes only an old static steering-wheel entry.
+        raw["steering"] = True
+        if isinstance(raw.get("inventory"), list):
+            raw["inventory"] = [
+                x
+                for x in raw["inventory"]
+                if not (
+                    isinstance(x, dict)
+                    and x.get("action") == "static"
+                    and x.get("targets") == ["steering_wheel"]
+                )
+            ]
+            report["inventory"] = raw["inventory"]
+        report["steering_requested"] = True
     recorded = record.get("rig", {}).get("response_sha256")
     if recorded and report.get("response_sha256") != recorded:
         raise ValueError("Selected rig failed recorded digest check")
@@ -335,16 +477,25 @@ def main(args):
     p.add_argument("source", type=Path)
     p.add_argument("--out", required=True, type=Path)
     p.add_argument("--sculta-bin")
+    p.add_argument(
+        "--steering",
+        action="store_true",
+        help="Enable linked steering even if the previous inventory marked steering_wheel static",
+    )
     add_options(p)
     p.set_defaults(studio_render=False)
     a = p.parse_args(args)
-    recover(a.source, a.out, ScultaRunner(a.sculta_bin), cli_options(a))
+    recover(a.source, a.out, ScultaRunner(a.sculta_bin), cli_options(a), steering=a.steering)
     return 0
 
 
 def add_options(parser):
     for key, default in options().items():
-        parser.add_argument("--" + key.replace("_", "-"), action=argparse.BooleanOptionalAction, default=default)
+        parser.add_argument(
+            "--" + key.replace("_", "-"),
+            action=argparse.BooleanOptionalAction,
+            default=default,
+        )
 
 
 def cli_options(args):
