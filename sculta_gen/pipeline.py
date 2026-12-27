@@ -14,8 +14,9 @@ from typing import Callable
 
 from PIL import Image, ImageOps
 
-from .builder import (DEFAULT_MAX_SCULTA_BYTES, DEFAULT_TIMEOUT_S, extract_authored, normalize_builder_mode,
-                      run_build_py)
+from .builder import (SCULTA_CONCAT_LIST_LIMIT, SCULTA_FACES_PER_PART_LIMIT, SCULTA_STATEMENT_LIMIT,
+                      configured_build_timeout_s, configured_max_sculta_bytes, extract_authored,
+                      normalize_builder_mode, run_build_py)
 from .connectivity import analyze_glb_connectivity, prompt_section, summarize
 from .providers import get_provider, normalize_provider
 from .rig import apply_rig_to_glb, extract_rig
@@ -44,7 +45,7 @@ class GenOptions:
     max_image_size: int = 1600
     sculta_bin: str | None = None
     builder_mode: str = "python"  # "python" (parametric build.py, default) or "sculta" (raw .sculta)
-    build_timeout: float = DEFAULT_TIMEOUT_S
+    build_timeout: float | None = None  # None -> $SCULTA_GEN_BUILD_TIMEOUT_S or 15
     postprocess: bool = True  # headless Blender post-process (bevel, normals, PBR, Cycles studio render)
     blender_bin: str | None = None
     blender_timeout: float = BLENDER_TIMEOUT_S
@@ -366,11 +367,82 @@ Step 2 - Code: THEN output the complete .sculta script, implementing the bluepri
 {RIG_INSTRUCTIONS}"""
 
 
-def prompt_repair(src: str, err: str, cheat: str, mode: str = "sculta", generated: str | None = None) -> str:
+def budget_prompt_section(build_timeout: float, max_sculta_bytes: int,
+                          current_sculta_bytes: int | None = None) -> str:
+    """Hard generation budgets, using the configured timeout and .sculta size cap."""
+    mb = max_sculta_bytes / (1024 * 1024)
+    lines = [
+        "## Generation budgets (hard limits)",
+        "",
+        f"- build.py sandbox timeout: {build_timeout:g} seconds. The script must finish within this time.",
+        f"- Generated .sculta size cap: {max_sculta_bytes} bytes ({mb:g} MB).",
+        f"- sculta concatenated list limit: {SCULTA_CONCAT_LIST_LIMIT} items. `list + list` may not exceed "
+        f"{SCULTA_CONCAT_LIST_LIMIT} items. A single literal facets() point or face list may be longer than "
+        f"{SCULTA_CONCAT_LIST_LIMIT}, but do not join chunks with `+`.",
+        f"- sculta statement limit: {SCULTA_STATEMENT_LIMIT} statements per evaluation.",
+        f"- sculta face limit: {SCULTA_FACES_PER_PART_LIMIT} faces per part.",
+        "- facets() thickness rule: an open surface (any boundary edge) requires thickness `t` "
+        "(for example `t=0.2`). Closed solids may omit `t`. Splitting a closed mesh into open patches "
+        "without `t` will fail to compile.",
+    ]
+    if current_sculta_bytes is not None:
+        used = max(0, int(current_sculta_bytes))
+        pct = (100.0 * used / max_sculta_bytes) if max_sculta_bytes else 0.0
+        remain = max(0, max_sculta_bytes - used)
+        lines.append(
+            f"- Current successful model uses {used} bytes of the .sculta size budget "
+            f"({pct:.1f}%). Remaining: {remain} bytes."
+        )
+    lines.append(
+        "Stay inside these budgets. Prefer parametric helpers and modest sampling over dumping huge facets() meshes."
+    )
+    lines.append("")
+    return "\n".join(lines)
+
+
+def incremental_refine_guidance() -> str:
+    return (
+        "Build on the previous successful script below. Keep existing part names unless the user "
+        "explicitly asks to rename, remove, or replace a part. Modify that script incrementally: "
+        "add, adjust, or refine details while preserving the working structure.\n"
+        "Vague requests such as \"more detailed\" or \"10x detailed\" mean add as much useful detail "
+        "as fits in the remaining budgets. Do not throw away the working model to rebuild it from scratch.\n"
+        "Only replace the whole design when the user explicitly asks for a redesign, rebuild, "
+        "or a completely new model."
+    )
+
+
+def _repair_context_block(last_successful_src: str | None, refinement_block: str,
+                          budgets: str, lang: str) -> str:
+    parts = []
+    if budgets:
+        parts.append(budgets.rstrip())
+    if refinement_block and refinement_block.strip():
+        parts.append(refinement_block.strip())
+        parts.append("Keep satisfying the user refinement request while fixing the error.")
+    if last_successful_src and last_successful_src.strip():
+        parts.append(
+            "Last successful script from the previous iteration. If the failed script abandoned this "
+            "working model, exceeded the budgets, or cannot be repaired cleanly, fall back to this "
+            "script and apply the requested change incrementally within the budgets:"
+        )
+        parts.append(f"{FENCE}{lang}\n{last_successful_src.rstrip()}\n{FENCE}")
+    return ("\n\n".join(parts) + "\n\n") if parts else ""
+
+
+def prompt_repair(src: str, err: str, cheat: str, mode: str = "sculta", generated: str | None = None,
+                  last_successful_src: str | None = None, refinement_block: str = "",
+                  build_timeout: float | None = None, max_sculta_bytes: int | None = None,
+                  current_sculta_bytes: int | None = None) -> str:
     err_capped = _cap_text(err or "", REPAIR_ERR_MAX_CHARS)
     nums = error_lines(err)
     lines = src.splitlines()
     ctx = ""
+    timeout = configured_build_timeout_s() if build_timeout is None else float(build_timeout)
+    cap = configured_max_sculta_bytes() if max_sculta_bytes is None else int(max_sculta_bytes)
+    budgets = budget_prompt_section(timeout, cap, current_sculta_bytes)
+    lang = "python" if mode == "python" else "sculta"
+    extra = _repair_context_block(last_successful_src, refinement_block, budgets, lang)
     if nums and mode != "python":
         show: set[int] = set()
         for n in nums[:5]:
@@ -393,17 +465,17 @@ def prompt_repair(src: str, err: str, cheat: str, mode: str = "sculta", generate
         src_label = "build.py excerpt (line numbers preserved)" if src_excerpted else "Full build.py with line numbers"
         return f"""Your Python build.py script failed. It is executed in a sandbox and must generate a valid .sculta script for sculta 0.5.1 (sculta eval --scene) using the sculta_dsl helpers.
 
-Error output:
+{extra}Error output:
 {err_capped}
 {gen}
 {src_label}:
 {src_body}
 
-Fix the error(s) and reply with exactly one {FENCE}python code block containing the complete corrected build.py (keep the model otherwise unchanged), optionally followed by the {FENCE}rig JSON block if you had one (keep it consistent with the corrected script).
+Fix the error(s) and reply with exactly one {FENCE}python code block containing the complete corrected build.py (keep the model otherwise unchanged unless falling back to the last successful script), optionally followed by the {FENCE}rig JSON block if you had one (keep it consistent with the corrected script).
 === SCULTA_DSL PYTHON API START ===
 {DSL_REFERENCE}
 === SCULTA_DSL PYTHON API END ===
-If useful, consult the language reference:
+Consult the language reference:
 === SCULTA LANGUAGE REFERENCE START ===
 {cheat}
 === SCULTA LANGUAGE REFERENCE END ==="""
@@ -411,21 +483,23 @@ If useful, consult the language reference:
     src_label = "Script excerpt (line numbers preserved)" if src_excerpted else "Full script with line numbers"
     return f"""Your .sculta script failed to compile with sculta 0.5.1 (sculta eval --scene).
 
-Compiler error output:
+{extra}Compiler error output:
 {err_capped}
 {ctx}
 
 {src_label}:
 {src_body}
 
-Fix the error(s) and reply with exactly one {FENCE}sculta code block containing the complete corrected script (keep the model otherwise unchanged), optionally followed by the {FENCE}rig JSON block if you had one (keep it consistent with the corrected script). If useful, consult the language reference:
+Fix the error(s) and reply with exactly one {FENCE}sculta code block containing the complete corrected script (keep the model otherwise unchanged unless falling back to the last successful script), optionally followed by the {FENCE}rig JSON block if you had one (keep it consistent with the corrected script). Consult the language reference:
 === SCULTA LANGUAGE REFERENCE START ===
 {cheat}
 === SCULTA LANGUAGE REFERENCE END ==="""
 
 
 def prompt_refine(src: str, it_next: int, mode: str, hint: str, builder_mode: str = "sculta",
-                  connectivity: dict | None = None, lint: dict | None = None) -> str:
+                  connectivity: dict | None = None, lint: dict | None = None,
+                  cheat: str = "", build_timeout: float | None = None,
+                  max_sculta_bytes: int | None = None, current_sculta_bytes: int | None = None) -> str:
     lang = "python" if builder_mode == "python" else "sculta"
     what = "build.py Python script (using sculta_dsl)" if lang == "python" else ".sculta script"
     conn = prompt_section(connectivity) + lint_prompt_section(lint)
@@ -433,19 +507,27 @@ def prompt_refine(src: str, it_next: int, mode: str, hint: str, builder_mode: st
     if lang == "python":
         dsl = f"\n=== SCULTA_DSL PYTHON API START ===\n{DSL_REFERENCE}\n=== SCULTA_DSL PYTHON API END ===\n"
     rig = RIG_INSTRUCTIONS_PY if lang == "python" else RIG_INSTRUCTIONS
+    timeout = configured_build_timeout_s() if build_timeout is None else float(build_timeout)
+    cap = configured_max_sculta_bytes() if max_sculta_bytes is None else int(max_sculta_bytes)
+    budgets = budget_prompt_section(timeout, cap, current_sculta_bytes)
+    reference = ""
+    if cheat:
+        reference = (f"=== SCULTA LANGUAGE REFERENCE START ===\n{cheat}\n"
+                     "=== SCULTA LANGUAGE REFERENCE END ===\n\n")
     return f"""Image 1 is the input reference image. {input_description(mode)}{_hint(hint)}
 
 Image 2 is a 4-angle contact sheet of renders (made by sculta) of the model produced by your current {what}: front-left 3/4 (hero), right side, rear-right 3/4, and top 3/4.
 
 Compare the renders with the reference from all these views (note that the render's orientation may differ from the reference's; compare corresponding sides). Identify the biggest gaps in overall shape/silhouette, proportions, part placement/alignment (floating, detached, intersecting or misaligned parts, joints that do not share coordinates), missing or wrong details, and materials/colors.
-Then write an improved, complete {what} (iteration {it_next}) that closes those gaps while keeping what already works. It must still compile with sculta eval --scene, and visible parts must not use underscore-prefixed names.
-{conn}{dsl}
+{incremental_refine_guidance()}
+The result (iteration {it_next}) must still compile with sculta eval --scene, and visible parts must not use underscore-prefixed names.
+{budgets}{conn}{reference}{dsl}
 Current {"build.py" if lang == "python" else "script"}:
 {FENCE}{lang}
 {src}
 {FENCE}
 
-Reply with exactly one {FENCE}{lang} code block containing the complete improved {"build.py" if lang == "python" else "script"}, optionally followed by one {FENCE}rig JSON block describing its interactive nodes and materials.
+Reply with exactly one {FENCE}{lang} code block containing the complete improved {"build.py" if lang == "python" else "script"} (based on the current script unless the user explicitly asked for a redesign), optionally followed by one {FENCE}rig JSON block describing its interactive nodes and materials.
 
 {rig}"""
 
@@ -761,7 +843,17 @@ def generate_model(image_path: str, opts: GenOptions,
         builder_mode = normalize_builder_mode(opts.builder_mode)
     except ValueError as e:
         raise GenerationError(str(e)) from None
-    build_timeout = float(opts.build_timeout or DEFAULT_TIMEOUT_S)
+    try:
+        max_sculta_bytes = configured_max_sculta_bytes()
+        env_build_timeout = configured_build_timeout_s()
+    except ValueError as e:
+        raise GenerationError(str(e)) from None
+    if opts.build_timeout is None:
+        build_timeout = env_build_timeout
+    else:
+        build_timeout = float(opts.build_timeout)
+        if not (build_timeout > 0):
+            raise GenerationError("build_timeout must be > 0")
     provider_name = normalize_provider(opts.provider)
     prov_kwargs = {}
     if opts.base_url:
@@ -894,7 +986,7 @@ def generate_model(image_path: str, opts: GenOptions,
             log(f"{label}: running build.py in sandbox (timeout {build_timeout:g}s)...")
             check_cancel()
             res = run_build_py(src, os.path.join(scratch_root, f"{it}_{stem}"), timeout=build_timeout,
-                               max_bytes=DEFAULT_MAX_SCULTA_BYTES, cancel_event=cancel_event)
+                               max_bytes=max_sculta_bytes, cancel_event=cancel_event)
             info_b.update({"build_ok": res.ok, "build_seconds": res.elapsed_s})
             if not res.ok:
                 last = (res.error.strip().splitlines() or [""])[-1]
@@ -1085,9 +1177,16 @@ def generate_model(image_path: str, opts: GenOptions,
                         {"type": "image", "path": ref}]}]
                 else:
                     system = SYSTEM_PY if prev["mode"] == "python" else SYSTEM
+                    prev_sculta_bytes = None
+                    prev_sculta = os.path.join(itdir, f"v{it - 1}.sculta")
+                    if os.path.isfile(prev_sculta):
+                        prev_sculta_bytes = os.path.getsize(prev_sculta)
                     refine_text = prompt_refine(prev["src"], it, opts.input_mode, opts.prompt,
                                                 prev["mode"], prev.get("connectivity"),
-                                                prev.get("lint"))
+                                                prev.get("lint"), cheat=cheat,
+                                                build_timeout=build_timeout,
+                                                max_sculta_bytes=max_sculta_bytes,
+                                                current_sculta_bytes=prev_sculta_bytes)
                     user_block = refinement_prompt_section(opts.refinements, it)
                     if user_block:
                         refine_text = refine_text + "\n" + user_block
@@ -1122,8 +1221,20 @@ def generate_model(image_path: str, opts: GenOptions,
                     if mode == "python" and bok and target and os.path.exists(target):
                         with open(target) as f:
                             gen = f.read()
+                    last_ok = prev["src"] if prev else None
+                    prev_sculta_bytes = None
+                    if prev is not None:
+                        prev_sculta = os.path.join(itdir, f"v{it - 1}.sculta")
+                        if os.path.isfile(prev_sculta):
+                            prev_sculta_bytes = os.path.getsize(prev_sculta)
                     rtext = call(SYSTEM_PY if mode == "python" else SYSTEM, [{"role": "user", "content": [
-                        {"type": "text", "text": prompt_repair(src, err, cheat, mode, gen)}]}], f"v{it}_repair{repairs}",
+                        {"type": "text", "text": prompt_repair(
+                            src, err, cheat, mode, gen,
+                            last_successful_src=last_ok,
+                            refinement_block=refinement_prompt_section(opts.refinements, it),
+                            build_timeout=build_timeout,
+                            max_sculta_bytes=max_sculta_bytes,
+                            current_sculta_bytes=prev_sculta_bytes)}]}], f"v{it}_repair{repairs}",
                         f"iter {it} repair {repairs}")
                     with open(os.path.join(itdir, f"v{it}_repair{repairs}_response.txt"), "w") as f:
                         f.write(rtext)

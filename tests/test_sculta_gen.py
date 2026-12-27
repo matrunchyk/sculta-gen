@@ -978,6 +978,8 @@ def test_builder_errors_timeout_and_limits(tmp_path):
     assert not r.ok and "without producing" in r.error
     r = run_build_py("while True:\n    pass\n", str(tmp_path / "t"), timeout=1.5)
     assert not r.ok and r.timed_out and "timed out" in r.error
+    assert "infinite loop" not in r.error
+    assert "build timeout" in r.error
     r = run_build_py("print('x = box(1,1,1)\\n' * 2000)\n", str(tmp_path / "big"), max_bytes=1000)
     assert not r.ok and "limit" in r.error
     # stdout fallback when the script prints sculta itself

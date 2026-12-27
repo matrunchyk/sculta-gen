@@ -266,6 +266,10 @@ def test_refine_restores_checkpoints_and_injects_comment(tmp_path, monkeypatch):
     assert "steering wheel must be controllable" in prompt
     assert "SEPARATE named part" in prompt and "pivot" in prompt
     assert "iteration 4" in prompt
+    assert "Build on the previous successful script" in prompt
+    assert "Keep existing part names" in prompt
+    assert "SCULTA LANGUAGE REFERENCE START" in prompt
+    assert "Generation budgets" in prompt
     for it in (1, 2, 3):
         assert any(f"iter {it}: restored from checkpoint (skipping LLM call)" in l for l in logs)
     assert [r["iteration"] for r in m["iterations"]] == [1, 2, 3, 4]

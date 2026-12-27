@@ -109,8 +109,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--builder-mode", choices=["python", "sculta"], default="python",
                    help="how the LLM authors geometry: parametric Python build.py (default) or raw .sculta")
     p.add_argument("--raw-sculta", action="store_true", help="ask the LLM for raw .sculta (same as --builder-mode sculta)")
-    p.add_argument("--build-timeout", type=float, default=15.0,
-                   help="timeout in seconds for running the generated build.py (default 15)")
+    p.add_argument("--build-timeout", type=float, default=None,
+                   help="timeout in seconds for running the generated build.py "
+                        "(default: $SCULTA_GEN_BUILD_TIMEOUT_S or 15)")
     p.add_argument("--no-postprocess", action="store_true",
                    help="skip the headless Blender post-process (bevel, smooth normals, PBR polish, Cycles studio "
                         "render); enabled by default, falls back to raw sculta output when Blender is not installed")
