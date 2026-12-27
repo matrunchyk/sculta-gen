@@ -414,7 +414,8 @@ def _sleep_script(path: Path) -> str:
 def test_blender_subprocess_terminated_on_cancel(tmp_path, monkeypatch):
     fake = _sleep_script(tmp_path / "blender")
     src = tmp_path / "in.glb"
-    src.write_bytes(b"glTF")
+    from sculta_gen.rig import write_glb
+    write_glb(str(src), {"asset": {"version":"2.0"}, "nodes":[]}, [])
     ev = threading.Event()
     out: dict = {}
 

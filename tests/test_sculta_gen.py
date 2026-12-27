@@ -396,7 +396,8 @@ def test_pipeline_logs_calls_compile_and_render(tmp_path, png, monkeypatch):
             FakeRunner.n += 1
             if FakeRunner.n == 1:
                 return False, "error: line 1: boom", None
-            open(glb, "wb").write(b"glTF")
+            from sculta_gen.rig import write_glb
+            write_glb(str(glb), {"asset":{"version":"2.0"}}, [])
             return True, "", {}
         def render_hero(self, s, i, out):
             open(out, "wb").write(b"x"); return True

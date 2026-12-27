@@ -260,16 +260,18 @@ def _stop_process(p: subprocess.Popen) -> None:
 
 def run_blender_post(input_glb: str, output_glb: str, render_png: str | None = None,
                      blender_bin: str | None = None, timeout: float = DEFAULT_TIMEOUT_S,
-                     samples: int = DEFAULT_SAMPLES, log=None, cancel_event=None) -> dict:
+                     samples: int = DEFAULT_SAMPLES, log=None, cancel_event=None, post_options=None) -> dict:
     """Run one headless Blender pass. Never raises, except JobCanceledError when *cancel_event* is set."""
     log = log or (lambda s: None)
     stats: dict = {"ok": False, "rendered": False}
-    render_on = blender_render_enabled()
+    from .delivery import prepare, options, digest
+    opts = options(post_options)
+    render_on = blender_render_enabled() and opts["studio_render"]
     if not render_on:
         render_png = None
         stats["render_disabled"] = True
     binary = resolve_blender(blender_bin)
-    if not binary:
+    if not binary and (render_png or post_options is None):
         stats["error"] = "blender not installed"
         return stats
     if not os.path.isfile(input_glb):
@@ -279,13 +281,24 @@ def run_blender_post(input_glb: str, output_glb: str, render_png: str | None = N
     t0 = time.time()
     slot = None
     try:
+        prepared = os.path.join(work, "prepared.glb")
+        try:
+            stats.update(prepare(input_glb, prepared, opts))
+        except Exception as exc:
+            stats["error"] = f"Invalid delivery candidate: {exc}"
+            return stats
+        stats["postprocess_elapsed_s"] = round(time.time()-t0, 3)
+        if post_options is not None and not render_png and "error" not in stats:
+            shutil.copyfile(prepared, output_glb)
+            stats["ok"] = True
+            return stats
         out_tmp = os.path.join(work, "post.glb")
         tiles_dir = os.path.join(work, "tiles")
         stats_path = os.path.join(work, "stats.json")
         script = os.path.join(work, "blender_post.py")
         shutil.copyfile(blender_script_path(), script)
         cmd = [binary, "--background", "--factory-startup", "--python", script, "--",
-               os.path.abspath(input_glb), out_tmp]
+               os.path.abspath(prepared), out_tmp]
         if render_png:
             cmd.append(os.path.abspath(render_png))
             cmd += ["--tiles-dir", tiles_dir, "--samples", str(int(samples))]
@@ -340,8 +353,10 @@ def run_blender_post(input_glb: str, output_glb: str, render_png: str | None = N
             stats["ok"] = False
             stats["error"] = f"blender exited with code {rc}: {tail[:1200]}"
             return stats
-        restore_asset_extras(input_glb, out_tmp)
-        shutil.copyfile(out_tmp, output_glb)
+        if "error" in stats or digest(prepared) != digest(out_tmp):
+            stats.update(ok=False, error="Preview pipeline changed or failed to validate GLB")
+            return stats
+        shutil.copyfile(prepared, output_glb)
         stats["ok"] = True
         if render_png:
             stats["rendered"] = stitch_tiles(stats.get("tiles") or [], render_png)

@@ -49,7 +49,8 @@ def _write_checkpoint(job_dir: Path, n: int) -> None:
     entries = {}
     for it in range(1, n + 1):
         (itdir / f"v{it}.sculta").write_text("a = box(1,1,1)\n")
-        (itdir / f"v{it}.glb").write_bytes(b"glTF")
+        from sculta_gen.rig import write_glb
+        write_glb(str(itdir / f"v{it}.glb"), {"asset":{"version":"2.0"}}, [])
         (itdir / f"v{it}_sheet.png").write_bytes(b"sheet")
         entries[str(it)] = {"iteration": it, "compiled": True, "sculta_file": f"v{it}.sculta",
                             "glb_file": f"v{it}.glb", "sheet_file": f"v{it}_sheet.png"}
@@ -202,8 +203,8 @@ class FakeRunner:
     binary = "/fake/sculta"
 
     def compile_script(self, path, glb):
-        with open(glb, "wb") as f:
-            f.write(b"glTF-raw")
+        from sculta_gen.rig import write_glb
+        write_glb(str(glb), {"asset":{"version":"2.0"}}, [])
         return True, "", {}
 
     def render_hero(self, s, i, out):

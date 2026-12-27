@@ -39,8 +39,8 @@ class FakeRunner:
     binary = "/fake/sculta"
 
     def compile_script(self, path, glb):
-        with open(glb, "wb") as f:
-            f.write(b"glTF-raw")
+        from sculta_gen.rig import write_glb
+        write_glb(str(glb), {"asset":{"version":"2.0"}}, [])
         return True, "", {}
 
     def render_hero(self, s, i, out):

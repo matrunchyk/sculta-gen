@@ -6,7 +6,7 @@ import json
 import os
 import sys
 
-from . import __version__
+from . import __version__, recovery
 from .env import env_get
 
 
@@ -112,8 +112,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--build-timeout", type=float, default=None,
                    help="timeout in seconds for running the generated build.py "
                         "(default: $SCULTA_GEN_BUILD_TIMEOUT_S or 15)")
+    recovery.add_options(p)
     p.add_argument("--no-postprocess", action="store_true",
-                   help="skip the headless Blender post-process (bevel, smooth normals, PBR polish, Cycles studio "
+                   help="skip lightweight processing and the optional Cycles studio "
                         "render); enabled by default, falls back to raw sculta output when Blender is not installed")
     p.add_argument("--blender-bin", default=None, help="path to the Blender binary (else $SCULTA_GEN_BLENDER_BIN, else PATH)")
     p.add_argument("--serve", action="store_true", help="run the FastAPI HTTP service")
@@ -194,6 +195,8 @@ def _run_connect(argv: list[str]) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     raw_argv = list(sys.argv[1:] if argv is None else argv)
+    if raw_argv and raw_argv[0] == "recover":
+        return recovery.main(raw_argv[1:])
     if raw_argv and raw_argv[0] == "bridge":
         return _run_bridge(raw_argv[1:])
     if raw_argv and raw_argv[0] == "connect":
@@ -237,7 +240,7 @@ def main(argv: list[str] | None = None) -> int:
                       effort=args.effort, max_tokens=args.max_tokens or None,
                       max_image_size=args.max_image_size, sculta_bin=args.sculta_bin,
                       builder_mode="sculta" if args.raw_sculta else args.builder_mode,
-                      build_timeout=args.build_timeout, postprocess=not args.no_postprocess,
+                      build_timeout=args.build_timeout, postprocess=not args.no_postprocess, post_options=recovery.cli_options(args),
                       blender_bin=args.blender_bin, lint_profile=args.lint_profile,
                       base_url=args.base_url)
     try:

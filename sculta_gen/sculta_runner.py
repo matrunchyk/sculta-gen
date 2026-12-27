@@ -108,6 +108,7 @@ class ScultaRunner:
         self.binary = resolve_sculta(binary)
         self.timeout = timeout
         self.cancel_event = None
+        self.profile = "visual"
 
     # -- compile ----------------------------------------------------------
     def compile_script(self, path: str, glb: str) -> tuple[bool, str, dict | None]:
@@ -115,11 +116,7 @@ class ScultaRunner:
         (e.g. a self-intersecting surface), retry with --no-strict, which exports the GLB and
         reports those problems as warnings. Syntax/semantic errors still fail.
 
-        When the relaxed export succeeds, `sculta convert --repair` (topology-preserving mesh
-        healing: vertex welding, degenerate cleanup, hole capping, winding fixes) is tried on the
-        exported GLB. The repaired GLB replaces the relaxed one only if it keeps the same node
-        names and does not make the mesh worse (watertight / boundary / non-manifold edges);
-        otherwise the --no-strict result is kept. info["repair"] records what happened."""
+        Relaxed results require a usable direct scene or a verified safe repair."""
         ok, err, info = self._eval(path, glb, strict=True)
         if not ok and "invariant violation" in err:
             ok2, err2, info2 = self._eval(path, glb, strict=False)
@@ -128,12 +125,36 @@ class ScultaRunner:
                 info2["strict_error"] = err
                 info2["compiled_with"] = "--no-strict"
                 info2["repair"] = self.repair_glb(glb)
+                from .delivery import measure
+                report = info2["repair"]
+                try:
+                    if not measure(glb)["triangles"]:
+                        raise ValueError("empty mesh")
+                except Exception as exc:
+                    return False, f"Invalid relaxed export: {exc}", info2
+                health = report.get("after" if report["applied"] else "before") or {}
+                if health.get("watertight") is not True or any(
+                    type(health.get(k)) is not int or health[k] != 0
+                    for k in ("non_manifold_edges","boundary_edges")
+                ):
+                    if self.profile in ("print", "mechanical"):
+                        return False, f"Correct topology for {self.profile}: {health}", info2
+                    report["warning"] = "Relaxed geometry has residual or unverified topology"
                 return True, "", info2
+        if ok:
+            from .delivery import measure
+            try:
+                if not measure(glb)["triangles"]:
+                    raise ValueError("empty mesh")
+            except Exception as exc:
+                return False, f"Invalid direct export: {exc}", info
         return ok, err, info
 
     def _glb_health(self, glb: str) -> dict | None:
         try:
             r = run_cancellable([self.binary, "inspect", "--json", glb], self.timeout, self.cancel_event)
+            if r.returncode != 0:
+                return None
             d = _loads(r.stdout) or {}
             inv = d.get("invariants") or {}
             names = sorted(str(p.get("name")) for p in (d.get("parts") or []) if isinstance(p, dict))
@@ -154,37 +175,42 @@ class ScultaRunner:
         try:
             if os.path.exists(tmp):
                 os.remove(tmp)
-            r = subprocess.run([self.binary, "convert", "--repair", glb, "-o", tmp], capture_output=True,
-                               text=True, timeout=self.timeout, env=sculta_subprocess_env())
+            before = self._glb_health(glb)
+            rep["before"] = {k:v for k,v in (before or {}).items() if k != "names"}
+            r = run_cancellable([self.binary, "convert", "--repair", glb, "-o", tmp], self.timeout, self.cancel_event)
             if r.returncode != 0 or not os.path.exists(tmp) or os.path.getsize(tmp) == 0:
                 rep["reason"] = ("convert --repair failed: " + ((r.stderr or r.stdout).strip()[:300] or
                                                               f"exit {r.returncode}"))
                 return rep
-            before, after = self._glb_health(glb), self._glb_health(tmp)
-            if before is None or after is None:
-                rep["reason"] = "could not inspect repaired GLB"
-                return rep
-            if before["names"] != after["names"]:
-                rep["reason"] = "repaired GLB changed the node names; kept --no-strict output"
-                return rep
-
+            after = self._glb_health(tmp)
+            from .delivery import measure, repair_changes
+            rep["after"] = {k:v for k,v in (after or {}).items() if k != "names"}
+            rep["direct"], rep["candidate"] = measure(glb), measure(tmp)
             def score(h):
-                return (0 if h.get("watertight") else 1, h.get("boundary_edges") or 0,
-                        h.get("non_manifold_edges") or 0)
-            if score(after) > score(before):
-                rep["reason"] = "repair made the mesh worse; kept --no-strict output"
+                if not h or type(h.get("watertight")) is not bool or any(
+                        type(h.get(k)) is not int or h[k] < 0 for k in ("boundary_edges","non_manifold_edges")):
+                    raise ValueError("Incomplete topology inspection")
+                return int(not h["watertight"]), h["boundary_edges"], h["non_manifold_edges"]
+            old, new = score(before), score(after)
+            reasons = repair_changes(glb, tmp)
+            if before.get("names") != after.get("names"):
+                reasons.append("part names")
+            if any(x > y for x,y in zip(new,old)):
+                reasons.append("topology regression")
+            if new == old or not rep["candidate"]["triangles"] or rep["candidate"]["sha256"] == rep["direct"]["sha256"]:
+                reasons.append("no demonstrated benefit")
+            if reasons:
+                rep["reason"] = ", ".join(reasons)
                 return rep
-            rep["changed"] = (before.get("faces") != after.get("faces")
-                              or os.path.getsize(tmp) != os.path.getsize(glb))
+            shutil.copyfile(glb, glb + ".direct")
             os.replace(tmp, glb)
-            rep["applied"] = True
-            rep["before"] = {k: before[k] for k in ("watertight", "boundary_edges", "non_manifold_edges", "faces")}
-            rep["after"] = {k: after[k] for k in ("watertight", "boundary_edges", "non_manifold_edges", "faces")}
+            rep.update(applied=True, changed=True)
             return rep
         except subprocess.TimeoutExpired:
             rep["reason"] = "convert --repair timed out"
             return rep
         except Exception as e:  # noqa: BLE001
+            _reraise_if_canceled(e)
             rep["reason"] = f"{type(e).__name__}: {e}"[:300]
             return rep
         finally:

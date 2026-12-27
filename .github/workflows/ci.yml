@@ -20,3 +20,9 @@ jobs:
           pip install -e ".[dev]" pytest httpx
       - name: Run pytest
         run: pytest -q
+      - name: Test dashboard playback with Three.js
+        run: |
+          work="$(mktemp -d)"
+          npm install --prefix "$work" --ignore-scripts three@0.170.0
+          cp tests/playback.mjs "$work/"
+          node "$work/playback.mjs"

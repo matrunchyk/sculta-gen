@@ -367,9 +367,15 @@ def inst(name, proto, at, rot=None, scale=None, group=None) -> str:
                     else f"rot={_fmt(tuple(rot))}")
     if scale is not None:
         args.append(f"scale={_fmt(scale if isinstance(scale, (list, tuple)) else scale)}")
+    anchor = None
+    if isinstance(group, (tuple, list)):
+        group, anchor = group
+        anchor = _vec3(anchor, "instance group pivot")
     if group is not None:
         args.append(f"group={_fmt(str(group))}")
     _assign(n, "inst(" + ", ".join(args) + ")")
+    if anchor is not None:
+        _lines.append(f"group({_fmt(str(group))}, [], pivot={_fmt(anchor)})")
     return n
 
 
