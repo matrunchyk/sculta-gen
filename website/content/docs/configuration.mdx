@@ -27,6 +27,7 @@ All `sculta-gen` settings use the canonical **`SCULTA_GEN_*`** prefix. Upstream 
 | `SCULTA_GEN_BLENDER_CONCURRENCY` | `1` | Maximum simultaneous headless Blender processes |
 | `SCULTA_GEN_BLENDER_THREADS` | auto | Fixed Cycles CPU thread count per Blender process |
 | `SCULTA_GEN_BLENDER_TIMEOUT` | `120` | Headless Blender post-process timeout in seconds |
+| `SCULTA_GEN_BLENDER_RENDER` | on | Cycles studio preview render after Blender post-process. Accepted values: `true`/`1`/`yes`/`on` or `false`/`0`/`no`/`off` (case-insensitive). When off, Blender still writes the post-processed GLB and the pipeline keeps the sculta-rendered preview sheet |
 | `SCULTA_GEN_BUILD_TIMEOUT_S` | `15` | Wall-clock timeout in seconds for the sandboxed `build.py` subprocess. Must be a positive number. CLI `--build-timeout` overrides this value when given |
 | `SCULTA_GEN_MAX_SCULTA_MB` | `4` | Cap on the generated `.sculta` file, in megabytes (`1 MB` = 1024×1024 bytes). Must be a positive number. The sandbox file-size limit stays at least 16 MB and scales up with larger caps |
 | `SCULTA_GEN_LINT_PROFILE` | `visual` | Default `sculta lint --profile` (`general`, `mechanical`, `print`, `visual`; `prop`/`asset` alias `visual`) |
@@ -39,6 +40,7 @@ All `sculta-gen` settings use the canonical **`SCULTA_GEN_*`** prefix. Upstream 
 | `SCULTA_BIN` | `PATH` | Path to the upstream Rust `sculta` binary (`--sculta-bin` overrides) |
 | `SCULTA_REPO` | `https://github.com/wrong-nebula/sculta` | Docker build-arg (`ARG`) specifying the upstream `sculta` git repository |
 | `SCULTA_REF` | pinned v0.5.1 commit | Docker build-arg (`ARG`) specifying the upstream `sculta` commit/tag |
+| `SCULTA_MAX_FACES` | `200000` | Upstream sculta GLB import face budget. When set in the sculta-gen environment it is passed through to every `sculta` subprocess, including `convert --repair`, `inspect`, and exports |
 
 ## Standard Provider Variables
 

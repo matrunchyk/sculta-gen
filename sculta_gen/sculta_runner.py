@@ -35,7 +35,8 @@ def resolve_sculta(explicit: str | None = None) -> str:
 
 def sculta_version(binary: str) -> str | None:
     try:
-        r = subprocess.run([binary, "--version"], capture_output=True, text=True, timeout=30)
+        r = subprocess.run([binary, "--version"], capture_output=True, text=True, timeout=30,
+                           env=sculta_subprocess_env())
         return (r.stdout or r.stderr).strip() or None
     except Exception:
         return None
@@ -52,17 +53,24 @@ def _font(size: int):
         return ImageFont.load_default()
 
 
+def sculta_subprocess_env() -> dict:
+    """Environment for sculta subprocesses. Inherits the parent so upstream vars such as SCULTA_MAX_FACES pass through."""
+    return os.environ.copy()
+
+
 def run_cancellable(cmd: list[str], timeout: float, cancel_event=None) -> subprocess.CompletedProcess:
     """subprocess.run(capture_output=True, text=True) that terminates the child when *cancel_event* is set.
 
     Raises subprocess.TimeoutExpired on timeout and JobCanceledError on cancellation.
     """
+    env = sculta_subprocess_env()
     if cancel_event is None:
-        return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env=env)
     from .providers.base import JobCanceledError
     if cancel_event.is_set():
         raise JobCanceledError("job canceled")
-    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
+    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                         start_new_session=True, env=env)
     deadline = time.time() + float(timeout)
     while True:
         try:
@@ -147,7 +155,7 @@ class ScultaRunner:
             if os.path.exists(tmp):
                 os.remove(tmp)
             r = subprocess.run([self.binary, "convert", "--repair", glb, "-o", tmp], capture_output=True,
-                               text=True, timeout=self.timeout)
+                               text=True, timeout=self.timeout, env=sculta_subprocess_env())
             if r.returncode != 0 or not os.path.exists(tmp) or os.path.getsize(tmp) == 0:
                 rep["reason"] = ("convert --repair failed: " + ((r.stderr or r.stdout).strip()[:300] or
                                                               f"exit {r.returncode}"))
@@ -564,7 +572,7 @@ def export_model(sculta_path: str, out_path: str, fmt: str, binary: str | None =
             os.remove(tmp)
         cmd = [b, "eval", "--scene"] + ([] if strict else ["--no-strict"]) + ["--out", tmp, sculta_path]
         try:
-            r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env=sculta_subprocess_env())
         except subprocess.TimeoutExpired:
             return False, f"sculta eval timed out after {timeout}s"
         if r.returncode == 0 and os.path.exists(tmp) and os.path.getsize(tmp) > 0:
@@ -595,7 +603,7 @@ def draw_blueprint(sculta_path: str, out_svg_path: str, callouts: bool = True, b
         cmd = ([b, "draw", "--scene"] + (["--callouts"] if callouts else []) + ([] if strict else ["--no-strict"])
                + ["--out", tmp, sculta_path])
         try:
-            r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env=sculta_subprocess_env())
         except subprocess.TimeoutExpired:
             return False, f"sculta draw timed out after {timeout}s"
         if r.returncode == 0 and os.path.exists(tmp) and os.path.getsize(tmp) > 0:

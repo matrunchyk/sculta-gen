@@ -146,6 +146,20 @@ def clean_env(workdir: str) -> dict:
     }
 
 
+def blender_render_enabled() -> bool:
+    """Whether Blender should run the Cycles studio render (SCULTA_GEN_BLENDER_RENDER, default on)."""
+    raw = env_get("SCULTA_GEN_BLENDER_RENDER")
+    if not raw:
+        return True
+    try:
+        return parse_bool(raw, default=True)
+    except ValueError as e:
+        raise ValueError(
+            "SCULTA_GEN_BLENDER_RENDER must be true/1/yes/on or false/0/no/off "
+            f"(got {raw!r})"
+        ) from e
+
+
 def parse_bool(value, default: bool = True) -> bool:
     """Accept true/1/yes/on vs false/0/no/off (case-insensitive). Raises ValueError otherwise."""
     if value is None:
@@ -250,6 +264,10 @@ def run_blender_post(input_glb: str, output_glb: str, render_png: str | None = N
     """Run one headless Blender pass. Never raises, except JobCanceledError when *cancel_event* is set."""
     log = log or (lambda s: None)
     stats: dict = {"ok": False, "rendered": False}
+    render_on = blender_render_enabled()
+    if not render_on:
+        render_png = None
+        stats["render_disabled"] = True
     binary = resolve_blender(blender_bin)
     if not binary:
         stats["error"] = "blender not installed"

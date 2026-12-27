@@ -5,7 +5,7 @@
 Canonical docs: https://matrunchyk.github.io/sculta-gen/
 Repository: https://github.com/matrunchyk/sculta-gen
 Docker Hub: https://hub.docker.com/r/matrunchyk/sculta-gen
-Latest release: v0.17.0
+Latest release: v0.18.0
 
 ## Key Features
 
@@ -44,6 +44,8 @@ Latest release: v0.17.0
 - CLI backends: `codex`, `claude` (`claude-code`), `agent` (`cursor-agent`, `grok`).
 - Env prefix: `SCULTA_GEN_*` only (no legacy `SCULTA_*` aliases; `SCULTA_BIN`, `SCULTA_REPO`, `SCULTA_REF` belong to upstream `sculta`).
 - Build budgets: `SCULTA_GEN_BUILD_TIMEOUT_S` (default 15) is the sandboxed `build.py` timeout in seconds; `SCULTA_GEN_MAX_SCULTA_MB` (default 4) is the generated `.sculta` size cap in megabytes. Both must be positive numbers. Refine and repair prompts state these configured values, the sculta concatenated-list/statement/face limits, and how much of the size budget the last successful model already uses.
+- Blender studio render: `SCULTA_GEN_BLENDER_RENDER` defaults to on. Accepted values are `true`/`1`/`yes`/`on` or `false`/`0`/`no`/`off`. When off, Blender still writes the post-processed GLB and the pipeline keeps the sculta preview sheet.
+- Upstream face budget: `SCULTA_MAX_FACES` (sculta default 200000) is passed through to every `sculta` subprocess, including `convert --repair`, `inspect`, and exports.
 - Auth: `SCULTA_GEN_AUTH_TOKEN` protects `/jobs*`, `/queue*`, `/workers*`, `/tokens*`, `WS /ws`, `WS /ws/worker` via `Authorization: Bearer`, `X-API-Key`, or `?token=`. `GET /health` and `GET /dashboard*` HTML remain public without exposing secrets; with auth enabled, unauthenticated `GET /health` returns only `{"status": "ok"}`, `/docs`/`/redoc`/`/openapi.json` are disabled (unless `SCULTA_GEN_ENABLE_DOCS=1`), and `GET /` is a plain-text 404.
 - Job statuses: `paused`, `queued`, `running`, `completed`, `failed`, `canceled`.
 - Outputs: `model.glb`, `model_raw.glb`, `rig.json`, `build.py`, `model.sculta`, `preview_sheet.png`, `metrics.json`, `lint.json`, plus cached exports `stl`, `step`, `3mf`, `usdz`, `obj`, and `blueprint.svg`.

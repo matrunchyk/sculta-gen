@@ -3,7 +3,7 @@
 Architecture, invariants, and workflow guide for coding agents working on `sculta-gen`.
 
 ## Architecture Overview
-- `sculta_gen/env.py` — `SCULTA_GEN_*` env lookup (`env_get`). (`SCULTA_BIN`, `SCULTA_REPO`, `SCULTA_REF` belong to upstream `sculta`.)
+- `sculta_gen/env.py` — `SCULTA_GEN_*` env lookup (`env_get`). (`SCULTA_BIN`, `SCULTA_REPO`, `SCULTA_REF`, and `SCULTA_MAX_FACES` belong to upstream `sculta`.)
 - `sculta_gen/cli.py` — CLI entry point (`sculta-gen`): one-shot generation, `--serve` (`--dashboard`, `--auth-token`), `sculta-gen bridge`, and `sculta-gen connect`.
 - `sculta_gen/cli_backends.py` — shared headless CLI subscription runner (`codex`, `claude`, `agent`), temp-dir multimodal image unpacking (cleaned in `finally`), streaming deltas, `cancel_event` subprocess abort, and `CLIRateLimitError` detection with `retry_after` parsing.
 - `sculta_gen/bridge.py` — local OpenAI-compatible HTTP bridge (`GET /health`, `GET /v1/models`, `POST /v1/chat/completions` SSE + JSON + HTTP 429 `Retry-After` + optional Bearer token).
@@ -14,7 +14,7 @@ Architecture, invariants, and workflow guide for coding agents working on `scult
 - `sculta_gen/builder.py` + `sculta_gen/assets/sculta_dsl.py` — sandboxed parametric Python runner (`python -I`, stripped env with zero secrets, timeout `$SCULTA_GEN_BUILD_TIMEOUT_S` default 15 s, `.sculta` output cap `$SCULTA_GEN_MAX_SCULTA_MB` default 4).
 - `sculta_gen/sculta_runner.py` — wraps Rust `sculta` binary (`eval`, `lint`, `convert --repair`, `export`, `draw --callouts`).
 - `sculta_gen/connectivity.py` — numpy world-space connected-component analyzer (Sculta Z-up) feeding floating-part reports back to the LLM.
-- `sculta_gen/postprocess.py` + `sculta_gen/assets/blender_post.py` — headless Blender cleanup, PBR polish, Cycles CPU render (guarded by `SCULTA_GEN_BLENDER_CONCURRENCY`).
+- `sculta_gen/postprocess.py` + `sculta_gen/assets/blender_post.py` — headless Blender cleanup, PBR polish, Cycles CPU render (guarded by `SCULTA_GEN_BLENDER_CONCURRENCY`; Cycles studio render can be turned off with `SCULTA_GEN_BLENDER_RENDER`).
 - `sculta_gen/rig.py` — Z-up → glTF Y-up `rig.json` + `extras.game` / `extras.tags` (preserving `extras.sculta`).
 - `sculta_gen/server.py` + `sculta_gen/assets/dashboard.html` — FastAPI HTTP + pure WebSocket (`WS /ws`, `WS /ws/worker`) service, persistent paused/queued pool, optional `SCULTA_GEN_AUTH_TOKEN` middleware, and 3-page Three.js dashboard with live Workers strip and token prompt.
 
