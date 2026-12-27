@@ -11,8 +11,8 @@ from mathutils import Vector
 
 TILE = 512
 # Same views as sculta's 2x2 contact sheet (azimuth, elevation in sculta Z-up degrees).
-VIEWS = [("Front-left 3/4 (hero)", 40.0, 14.0), ("Right side", -90.0, 5.0),
-         ("Rear-right 3/4", -140.0, 15.0), ("Top 3/4", 50.0, 45.0)]
+VIEWS = [("Azimuth 40° · Elevation 14°", 40.0, 14.0), ("Azimuth -90° · Elevation 5°", -90.0, 5.0),
+         ("Azimuth -140° · Elevation 15°", -140.0, 15.0), ("Azimuth 50° · Elevation 45°", 50.0, 45.0)]
 
 
 def parse_args(argv):

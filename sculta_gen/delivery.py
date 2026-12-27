@@ -72,6 +72,29 @@ def geometry(g, binary, p):
     return v, ix.reshape(-1, 3)
 
 
+def triangle_cost(path):
+    """Count rendered triangles per mesh, including each active instance."""
+    g, _ = read_glb(str(path))
+    uses = Counter(i for i, _ in instances(g))
+    costs = []
+    labels = {}
+    for node in g.get("nodes", []):
+        if "mesh" in node and node.get("name"):
+            labels.setdefault(node["mesh"], node["name"])
+    for i, count in uses.items():
+        mesh = g["meshes"][i]
+        faces = 0
+        for primitive in mesh["primitives"]:
+            if primitive.get("mode", 4) != 4:
+                return None
+            accessor = primitive.get("indices", primitive["attributes"]["POSITION"])
+            faces += g["accessors"][accessor]["count"] // 3
+        name = mesh.get("name") or labels.get(i, str(i))
+        costs.append(dict(mesh=name[:100], instances=count, triangles=faces * count))
+    costs.sort(key=lambda c: -c["triangles"])
+    return dict(triangles=sum(c["triangles"] for c in costs), largest=costs[:8])
+
+
 def measure(path):
     g, chunks = read_glb(str(path))
     uses = Counter(i for i, _ in instances(g))

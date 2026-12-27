@@ -196,6 +196,9 @@ def test_refine_and_repair_prompts_in_pipeline(tmp_path, monkeypatch):
     assert m["final_iteration"] == 2
     assert len(p2.calls) == 2
     refine_prompt, repair_prompt = p2.calls
+    assert "triangle_cost" in refine_prompt
+    assert "circle_segments" in refine_prompt
+    assert "Increasing segment counts alone" in refine_prompt
     assert "make this cat 10x detailed" in refine_prompt
     assert "Build on the previous successful script" in refine_prompt
     assert "Generation budgets" in refine_prompt

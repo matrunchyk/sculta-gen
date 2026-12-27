@@ -2067,7 +2067,7 @@
       Object.assign(g,{tris:d.final.triangles,vertices:d.final.vertices,instances:d.final.instances,glb_bytes:d.final.bytes});
       var summary = el("details");
       summary.style.gridColumn = "1 / -1";
-      var count = d.rig?.issues?.length || 0;
+      var count = (d.rig?.issues?.length || 0) + (d.rig?.unclassified_emitters?.length || 0);
       summary.appendChild(el("summary",null,d.final.meshes+" meshes · "+d.final.stored_triangles+" stored triangles · "+d.growth.bytes+"× size · "+count+" rig notes"));
       [ ["Direct",d.direct],["Repair candidate",d.repair?.candidate],["Selected",d.selected],["Processed",d.post],["Delivered",d.final] ].forEach(function(pair) {
         var a = pair[1]; if (a) summary.appendChild(el("div",null,pair[0]+" · "+a.triangles+" triangles · "+a.meshes+" meshes · "+a.instances+" instances · "+fmtBytes(a.bytes)));
@@ -2075,6 +2075,11 @@
       [d.repair?.reason,d.repair?.warning,m.postprocess_stats?.fallback_reason,
        JSON.stringify(m.variant?.options || m.post_options), JSON.stringify(m.postprocess_stats?.skipped),
        JSON.stringify(d.rig?.bound)].filter(Boolean).forEach(t => summary.appendChild(el("div",null,t)));
+      if (d.rig?.steering) summary.appendChild(el("div",null,"Steering linked · " + d.rig.steering.driver));
+      (d.rig?.unclassified_emitters || []).forEach(k => summary.appendChild(el("div",null,"Unclassified emission · " + k)));
+      Object.entries(d.rig?.emission || {}).forEach(([k,v]) => summary.appendChild(el("div",null,k+" · "+v)));
+      Object.entries(d.rig?.revalidated_pairs || {}).forEach(([k,v]) => summary.appendChild(el("div",null,"Revalidated hinge · "+k+" → "+v)));
+      (d.rig?.undeclared_candidates || []).slice(0,12).forEach(k => summary.appendChild(el("div",null,"Check undeclared part · " + k)));
       (d.rig?.issues || []).forEach(x => summary.appendChild(el("div",null,x.join(" · "))));
       box.appendChild(summary);
     }
@@ -2450,6 +2455,14 @@
           var entry = { name: name, label: label, type: type, spec: mo, nodes: objs.map(function (o) {
             return { obj: o, axis: axisVec(T, mo.axis), q0: o.quaternion.clone(), p0: o.position.clone() };
           }) };
+          if (type === "spin" && Array.isArray(mo.members)) {
+            mo.members.forEach(function (key) {
+              var list = bound[key];
+              if (list?.length !== 1 || gameOf(list[0])?.motion || entry.nodes.some(n => n.obj === list[0])) return;
+              var o = list[0];
+              entry.nodes.push({obj:o, axis:axisVec(T,mo.axis), q0:o.quaternion.clone(), p0:o.position.clone()});
+            });
+          }
           if (type === "spin") { entry.speed = typeof mo.speed === "number" ? mo.speed : 1; entry.playing = false; }
           else {
             entry.min = typeof mo.min === "number" ? mo.min : 0;
@@ -2466,9 +2479,41 @@
         objs.forEach(function (o) { o.traverse(function (c) { if (c.isMesh) (Array.isArray(c.material) ? c.material : [c.material]).forEach(function (m) { if (m && lm.indexOf(m) < 0) lm.push(m); }); }); });
         if (lm.length && spec.light) rig.lights.push(makeLight(name, label, spec.light, lm));
         if (lm.length && (spec.tags || []).includes("paintable")) {
-          rig.paints.push({name:name,label:label,mats:lm.map(m => ({mat:m,c0:m.color.clone()}))});
+          var paint = spec.paintGroup && rig.paints.find(p => p.group === spec.paintGroup);
+          if (!paint) {
+            paint = {name:spec.paintGroup || name,label:label,group:spec.paintGroup,mats:[]};
+            rig.paints.push(paint);
+          }
+          lm.forEach(m => paint.mats.push({mat:m,c0:m.color.clone()}));
         }
       }
+    });
+    // Resolve links only within this scene. Keep base transforms immutable so
+    // yaw and roll can change independently, including while animation runs.
+    rig.motions.forEach(function (m) {
+      var steering = m.spec.steering;
+      if (!steering || m.type !== "hinge" || !Array.isArray(steering.links)) return;
+      var links = [];
+      steering.links.forEach(function (link) {
+        var objs = bound[link.target];
+        if (!objs || objs.length !== 1) return;
+        var o = objs[0];
+        if (link.role === "front") {
+          var wheel = rig.motions.find(w => w.type === "spin" && w.nodes[0].obj === o);
+          if (!wheel) return;
+          var n = wheel.nodes[0];
+          n.followers = wheel.nodes.slice(1);
+          wheel.nodes.forEach(function (part) {
+            part.yawAxis = axisVec(T, link.axis);
+            part.yaw = part.roll = 0;
+          });
+          links.push(n);
+        } else if (link.role === "rim") {
+          links.push({obj:o, q0:o.quaternion.clone(), p0:o.position.clone(),
+            axis:axisVec(T,link.axis), pivot:link.pivot});
+        }
+      });
+      if (links.filter(n => n.yawAxis).length === 2) m.links = links;
     });
     Object.keys(mats).forEach(function (name) {
       var spec = mats[name] || {}, tags = spec.tags || [];
@@ -2498,10 +2543,29 @@
     rig.lights.forEach(applyLight);
     return rig;
   }
+  function poseWheel(n) {
+    var T = studio.T;
+    n.obj.quaternion.copy(n.q0)
+      .multiply(new T.Quaternion().setFromAxisAngle(n.yawAxis,n.yaw))
+      .multiply(new T.Quaternion().setFromAxisAngle(n.axis,n.roll));
+  }
+  function poseHinge(n, degrees, pivot) {
+    var T = studio.T;
+    var q = new T.Quaternion().setFromAxisAngle(n.axis, degrees * Math.PI / 180);
+    n.obj.quaternion.copy(n.q0).multiply(q);
+    if (Array.isArray(pivot) && pivot.length === 3 && pivot.every(Number.isFinite)) {
+      var p = new T.Vector3(...pivot);
+      n.obj.position.copy(n.p0).add(p.clone().sub(p.applyQuaternion(q)).applyQuaternion(n.q0));
+    }
+  }
   function tickRig(rig, dt, t) {
     rig.motions.forEach(function (m) {
       if (m.type === "spin" && m.playing) {
-        m.nodes.forEach(function (n) { n.obj.rotateOnAxis(n.axis, m.speed * 2 * Math.PI * dt); });
+        m.nodes.forEach(function (n) {
+          var delta = m.speed * 2 * Math.PI * dt;
+          if (!n.yawAxis) n.obj.rotateOnAxis(n.axis, delta);
+          else { n.roll = (n.roll + delta) % (2 * Math.PI); poseWheel(n); }
+        });
       }
     });
     rig.lights.forEach(function (L) {
@@ -2514,8 +2578,8 @@
   function makeLight(name, label, spec, list) {
     var mode = spec && spec.mode === "blink" ? "blink" : "toggle";
     var intensity = spec && typeof spec.intensity === "number" && spec.intensity > 0 ? spec.intensity : 1;
-    return { name: name, label: spec.group || label, group: spec.group, mode: mode, intensity: intensity, on: true,
-             mats: list.map(function (m) { return { mat: m, mode: mode, base: spec.intensity > 0 ? intensity : (m.emissiveIntensity || 1),
+    return { name: name, label: spec.group || label, group: spec.group, role: spec.role, mode: mode, intensity: intensity, on: true,
+             mats: list.map(function (m) { return { mat: m, mode: mode, initialMode: mode, base: spec.intensity > 0 ? intensity : (m.emissiveIntensity || 1),
                                                     e0: spec.color ? new studio.T.Color(spec.color) : m.emissive?.clone() }; }) };
   }
 
@@ -2524,8 +2588,14 @@
     m.value = v;
     m.nodes.forEach(function (n) {
       if (m.type === "hinge") {
-        var q = new T.Quaternion().setFromAxisAngle(n.axis, v * Math.PI / 180);
-        n.obj.quaternion.copy(n.q0).multiply(q);
+        poseHinge(n, v, m.spec.pivot);
+        if (m.links) m.links.forEach(function (link) {
+          if (!link.yawAxis) return poseHinge(link, v, link.pivot);
+          var steer = m.spec.steering;
+          link.yaw = v / (v < 0 ? -m.min : m.max) * steer.limit * Math.PI / 180;
+          poseWheel(link);
+          link.followers.forEach(function(part) { part.yaw = link.yaw; poseWheel(part); });
+        });
       } else if (m.type === "slide") {
         n.obj.position.copy(n.p0).addScaledVector(n.axis.clone().applyQuaternion(n.q0), v);
       }
@@ -2542,11 +2612,11 @@
     var rig = studio.rig; if (!rig) return;
     rig.motions.forEach(function (m) {
       m.animation = null; m.playing = false;
-      m.nodes.forEach(function (n) { n.obj.quaternion.copy(n.q0); n.obj.position.copy(n.p0); });
+      m.nodes.forEach(function (n) { if (n.yawAxis) n.roll = n.yaw = 0; n.obj.quaternion.copy(n.q0); n.obj.position.copy(n.p0); });
       if (m.type !== "spin") applyMotion(m, typeof m.spec.default === "number" ? Math.min(Math.max(m.spec.default, m.min), m.max) : Math.min(Math.max(0, m.min), m.max));
     });
     studio.spinMaster = false;
-    rig.lights.forEach(function (L) { L.on = true; L.mats.forEach(function (x) { if (x.e0 && x.mat.emissive) x.mat.emissive.copy(x.e0); x.mat.emissiveIntensity = x.base; }); });
+    rig.lights.forEach(function (L) { L.on = true; L.mats.forEach(function (x) { x.mode = x.initialMode; if (x.e0 && x.mat.emissive) x.mat.emissive.copy(x.e0); x.mat.emissiveIntensity = x.base; }); });
     rig.paints.forEach(function (p) { p.mats.forEach(function (x) { x.mat.color.copy(x.c0); }); });
     buildRigPanel();
   }
@@ -2627,10 +2697,17 @@
           var b0 = el("button", null, m.type === "hinge" ? "Close" : "Min"); b0.type = "button";
           var b1 = el("button", null, m.type === "hinge" ? "Open" : "Max"); b1.type = "button";
           var closed = Math.max(m.min, Math.min(0, m.max));
-          b0.addEventListener("click", function () { animateMotion(m, m.type === "slide" ? m.min : closed, syncSlider); });
+          b0.addEventListener("click", function () { animateMotion(m, m.type === "slide" || m.spec.steering ? m.min : closed, syncSlider); });
           var opened = Math.abs(m.max - closed) >= Math.abs(m.min - closed) ? m.max : m.min;
-          b1.addEventListener("click", function () { animateMotion(m, m.type === "slide" ? m.max : opened, syncSlider); });
-          mini.appendChild(b0); mini.appendChild(b1); item.appendChild(mini);
+          b1.addEventListener("click", function () { animateMotion(m, m.type === "slide" || m.spec.steering ? m.max : opened, syncSlider); });
+          mini.appendChild(b0);
+          if (m.spec.steering) {
+            b0.textContent = "Left"; b1.textContent = "Right";
+            var center = el("button", null, "Center"); center.type = "button";
+            center.addEventListener("click", function () { animateMotion(m, 0, syncSlider); });
+            mini.appendChild(center);
+          }
+          mini.appendChild(b1); item.appendChild(mini);
           sec.appendChild(item);
           return;
         }
@@ -2643,7 +2720,24 @@
       var ls = el("div", "rp-sec"); var lh = el("h4", null, "Lights"); lh.appendChild(el("span", "cnt", String(rig.lights.length))); ls.appendChild(lh);
       rig.lights.forEach(function (L) {
         var row = el("div", "rp-row rp-item"); row.dataset.light = L.name;
-        row.appendChild(el("span", "nm", L.label + (L.mode === "blink" ? " (blink)" : "")));
+        var beacon = L.role === "beacon" || L.mats.some(x => x.mat.userData?.tags?.includes("beacon"));
+        row.appendChild(el("span", "nm", L.label + (!beacon && L.mode === "blink" ? " (blink)" : "")));
+        if (beacon) {
+          var blink = el("button","small","Blink"); blink.type = "button";
+          function updateBlink() {
+            var active = L.mats.some(x => x.mode === "blink");
+            blink.classList.toggle("primary", active);
+            blink.setAttribute("aria-pressed", String(active));
+            blink.dataset.tip = active ? "Switch to steady light" : "Flash this beacon";
+          }
+          blink.addEventListener("click",function () {
+            var mode = L.mats.some(x => x.mode === "blink") ? "toggle" : "blink";
+            L.mats.forEach(x => x.mode = mode);
+            applyLight(L); updateBlink();
+          });
+          updateBlink();
+          row.appendChild(blink);
+        }
         row.appendChild(sw(L.on, function (on) { L.on = on; applyLight(L); }));
         ls.appendChild(row);
       });

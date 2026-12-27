@@ -21,7 +21,7 @@ from .connectivity import analyze_glb_connectivity, prompt_section, summarize
 from .providers import get_provider, normalize_provider
 from pathlib import Path
 from .rig import apply_rig_to_glb, extract_rig
-from .delivery import options, digest
+from .delivery import options, digest, triangle_cost
 from .recovery import intent, deliver
 from .sculta_runner import normalize_lint_profile, sculta_version
 from .pricing import cost_breakdown, split_usage
@@ -272,15 +272,37 @@ def _hint(prompt: str) -> str:
     return ""
 
 RIG_INSTRUCTIONS = (
+    "Maximize recognizable detail per triangle. Prioritize silhouette, proportions and working "
+    "parts. Use local profiles, material contrasts and economical repeated details. Use fewer "
+    "segments on small radii. Avoid hidden layers, global subdivision and blanket bevels. "
+    "Instances save storage but each copy still costs rendered triangles. "
     "Before authoring, inventory visible and explicitly requested mechanisms and color regions. "
     "Include inventory in the rig JSON as a list of {role, count, side, parent, attachment, action, "
-    "kind, targets, group, uncertain, evidence}. Count independent targets. Use kind node or material, "
+    "kind, targets, group, uncertain, evidence}. Count independent targets (two lamps sharing one material target count as 1). Use kind node or material, "
     "action hinge, slide, spin, light, blink, paint or static. Set complete=true for a full replacement. Use exact root/child paths for repeated "
     "nodes. Include static exclusions and flag uncertain evidence. Provide a complete snapshot every "
     "revision, including an explicit empty rig for removed actions. Preserve prior working controls. "
     "Check local axes and pivots, independent leaves, handles attached to their moving parent, "
     "wheel centers, paired emitters, separate paint and fixed trim. Check clearance through travel. "
     "Use light.group only for shared switches. Never infer switches from emission alone.\n"
+    "For a road vehicle with front steering, set top-level steering:true in the rig. Use four separate "
+    "wheel_fl, wheel_fr, wheel_rl, wheel_rr spin groups with local hub origins, all in one vehicle frame. "
+    "Each wheel includes its tire, rim and moving hub. Keep suspension and body fixed. Leave room to "
+    "yaw front wheels 25 degrees each way while rolling. Calculate a real empty wheel well BEFORE coding. "
+    "Let R be the largest rolling radius, W the largest axial half-width including hub trim, "
+    "D=hypot(R,W), gap=max(0.01,0.04*R) metres. Around each front hub reserve D+gap along the car, "
+    "W+R*sin(radians(25))+gap across it, R+gap vertically. Keep every body panel, chassis, interior, "
+    "fender, trim and running board outside that swept box. Split solids before/after/above/inboard "
+    "of the opening instead of drawing tires over a continuous box. Only a narrow connecting axle may "
+    "cross the hub core. Verify the inner body width at the axle numerically in the blueprint. "
+    "The viewer composes yaw before roll, so do not "
+    "add a duplicate yaw joint. Model steering_wheel as a separate group with rim, spokes and hub, "
+    "pivot at the column center, hinge along its true inclined column axis, range -180..180 deg. "
+    "Keep the fixed column separate. Do not enable steering for fixed axles or caster furniture. "
+    "For swivel casters distinguish the vertical fork swivel from the offset rolling axle of EACH wheel. "
+    "Classify every emitting material. Link lenses to the matching lamp via light.group, use blink for "
+    "flashing beacons, and mark decorative emission static. Use distinct named materials for body and rims. "
+    "Use parent only for a real enclosing node path. For a scene root omit parent.\n"
     "Game-ready rig (always do this when it applies):\n"
     "- If the object naturally has movable or interactive parts (doors, hood, trunk, hatches, windows, mirrors, "
     "wipers, wheels, turret/boom/stick/bucket, drawers, lids, levers, rotors, ...), organize them as a clean "
@@ -324,7 +346,11 @@ RIG_INSTRUCTIONS = (
     "emissive materials, write a static inventory and empty nodes and materials."
 )
 
-RIG_INSTRUCTIONS_PY = (RIG_INSTRUCTIONS
+RIG_INSTRUCTIONS_PY = (
+    "For circular primitives use segs=circle_segments(radius, tolerance) from sculta_dsl. "
+    "Choose a radial error in scene units appropriate to visible scale (e.g. 0.002 m for a "
+    "full-size car), tighter on critical outlines. Use the same sampling on mating surfaces. "
+    + RIG_INSTRUCTIONS
     .replace("with group(\"name\") / group(\"parent/child\")",
              "with group=... on the sculta_dsl helpers (group(\"name\") / group(\"parent/child\") in the generated .sculta)")
     .replace("with | pivot((x, y, z)) on a movable part, or group(\"name\", pivot=(x, y, z)) on a movable group",
@@ -445,6 +471,22 @@ def unchanged_from_last_success(src: str | None, sculta_text: str | None, prev: 
     return None
 
 
+def density_only(previous, current, previous_glb, current_glb, request):
+    """Reject pure segment inflation when the actual scene cost increases."""
+    if not previous or not current or previous == current:
+        return None
+    if re.search(r"smooth|rounder|tessellat|subdivi|segment|зглад|гладк|сегмент|округл", request, re.I):
+        return None
+    pattern = r"\bsegs\s*=\s*\d+\b"
+    if re.sub(pattern, "segs", previous) != re.sub(pattern, "segs", current):
+        return None
+    before, after = triangle_cost(previous_glb), triangle_cost(current_glb)
+    if before and after and after["triangles"] > before["triangles"]:
+        return (f"only segs changed ({before['triangles']} to {after['triangles']} triangles). "
+                "Restore the previous sampling and add visible reference details instead.")
+    return None
+
+
 def _repair_context_block(last_successful_src: str | None, refinement_block: str,
                           budgets: str, last_successful_mode: str | None) -> str:
     parts = []
@@ -555,10 +597,11 @@ def prompt_refine(src: str, it_next: int, mode: str, hint: str, builder_mode: st
                      "=== SCULTA LANGUAGE REFERENCE END ===\n\n")
     return f"""Image 1 is the input reference image. {input_description(mode)}{_hint(hint)}
 
-Image 2 is a 4-angle contact sheet of renders (made by sculta) of the model produced by your current {what}: front-left 3/4 (hero), right side, rear-right 3/4, and top 3/4.
+Image 2 is a 4-angle contact sheet of renders (made by sculta) of the model produced by your current {what}: azimuth/elevation 40/14, -90/5, -140/15 and 50/45 degrees. Infer the front from the geometry.
 
 Compare the renders with the reference from all these views (note that the render's orientation may differ from the reference's; compare corresponding sides). Identify the biggest gaps in overall shape/silhouette, proportions, part placement/alignment (floating, detached, intersecting or misaligned parts, joints that do not share coordinates), missing or wrong details, and materials/colors.
 {incremental_refine_guidance()}
+Each pass should add the next missing reference-backed details while preserving earlier ones and working controls. Spend triangles where they visibly improve the result. Reclaim waste from the most expensive meshes first. Increasing segment counts alone is not added detail. For potential steering contacts inspect the named obstacles and reshape the wheel wells around the sweep, keeping the wheel size and full travel.
 The result (iteration {it_next}) must still compile with sculta eval --scene, and visible parts must not use underscore-prefixed names.
 {budgets}{conn}{reference}{dsl}
 Current {"build.py" if lang == "python" else "script"}:
@@ -1135,6 +1178,16 @@ def generate_model(image_path: str, opts: GenOptions,
             prev = {"src": prev_src, "sheet": best["sheet"], "mode": mode, "connectivity": conn, "lint": lint,
                     "iteration": it, "sculta_path": spath, "sculta": sculta_text, "sculta_bytes": sculta_bytes}
 
+    def review_change(src, sculta_now, glb, it):
+        same = unchanged_from_last_success(src, sculta_now, prev)
+        if same or not prev:
+            return same
+        request = " ".join(
+            entry["comment"] for entry in normalize_refinements(opts.refinements)
+            if entry["from_iteration"] < it <= entry["to_iteration"]
+        ) or opts.prompt or ""
+        return density_only(prev.get("sculta"), sculta_now, best["raw_glb"], glb, request)
+
     def restore_completed(it: int, e: dict) -> None:
         for r_ in prior_failed_recs:
             if r_.get("iteration") == it and not any(x.get("iteration") == it for x in metrics["iterations"]):
@@ -1196,7 +1249,7 @@ def generate_model(image_path: str, opts: GenOptions,
         set_best_prev(it, spath, glb, model_glb, pp, hero, hero_ok, sheet, sheet_ok, resp, mode, build_py, conn, lint)
         ckpt["iterations"][str(it)] = {k: v for k, v in e.items() if k != "legacy"}
         ckpt["iterations"][str(it)]["rec"] = {k: v for k, v in rec.items() if k != "restored_from_checkpoint"}
-        best["feedback"] = json.dumps(rec.get("rig",{}))[:16000]
+        best["feedback"] = json.dumps({"triangle_cost": rec.get("triangle_cost"), **(rec.get("rig") or {})})[:16000]
         save()
 
     try:
@@ -1240,7 +1293,7 @@ def generate_model(image_path: str, opts: GenOptions,
                                                 current_sculta_bytes=prev_sculta_bytes)
                     user_block = refinement_prompt_section(opts.refinements, it)
                     if best.get("feedback"):
-                        refine_text += "\nCorrect these rig issues and preserve other controls: " + best["feedback"]
+                        refine_text += "\nPrevious scene costs and rig review. Correct issues and preserve working controls: " + best["feedback"]
                     if user_block:
                         refine_text = refine_text + "\n" + user_block
                         log(f"iter {it}: applying user refinement request")
@@ -1269,7 +1322,7 @@ def generate_model(image_path: str, opts: GenOptions,
                     if path_now and os.path.isfile(path_now):
                         with open(path_now) as f:
                             sculta_now = f.read()
-                    same = unchanged_from_last_success(src, sculta_now, prev)
+                    same = review_change(src, sculta_now, glb, it)
                     if same:
                         ok, err, info = False, same, None
                         log(f"iter {it}: rejected unchanged result ({same.split(';')[0]})")
@@ -1315,7 +1368,7 @@ def generate_model(image_path: str, opts: GenOptions,
                             if target and os.path.isfile(target):
                                 with open(target) as f:
                                     sculta_now = f.read()
-                            same = unchanged_from_last_success(src, sculta_now, prev)
+                            same = review_change(src, sculta_now, glb, it)
                             if same:
                                 ok, err, info = False, same, None
                                 log(f"iter {it} repair {repairs}: rejected unchanged result ({same.split(';')[0]})")
@@ -1390,6 +1443,7 @@ def generate_model(image_path: str, opts: GenOptions,
                 apply_rig_to_glb(glb,raw_intent,report=diagnostics,dry_run=True)
             if diagnostics["issues"]:
                 log(f"iter {it}: rig review {diagnostics['issues'][:6]}")
+            rec["triangle_cost"] = triangle_cost(glb)
             rec["rig"] = diagnostics
             rec["refined"] = bool(refinement_prompt_section(opts.refinements,it))
             rec["source_sha256"] = digest(spath)
@@ -1489,7 +1543,7 @@ def generate_model(image_path: str, opts: GenOptions,
             _ce["hashes"] = {key:digest(entry_path(_ce,key)) for key in
                              ("glb_file","post_glb_file","sheet_file","sculta_file","response_file")
                              if _ce.get(key) and _nonempty(entry_path(_ce,key))}
-            best["feedback"] = json.dumps({"issues":diagnostics["issues"],
+            best["feedback"] = json.dumps({"triangle_cost":rec["triangle_cost"],"issues":diagnostics["issues"],
                 "unclassified_emitters":diagnostics.get("unclassified_emitters",[]),
                 "intent":raw_intent})[:16000]
             save_checkpoint()

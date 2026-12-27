@@ -331,8 +331,8 @@ class ScultaRunner:
         Image.open(out).convert("RGB").resize((1024, 820), Image.LANCZOS).save(out)
         return True
 
-    SHEET_VIEWS = [("Front-left 3/4 (hero)", 40, 14), ("Right side", -90, 5),
-                   ("Rear-right 3/4", -140, 15), ("Top 3/4", 50, 45)]
+    SHEET_VIEWS = [("Azimuth 40° · Elevation 14°", 40, 14), ("Azimuth -90° · Elevation 5°", -90, 5),
+                   ("Azimuth -140° · Elevation 15°", -140, 15), ("Azimuth 50° · Elevation 45°", 50, 45)]
 
     def render_sheet(self, script: str, info: dict | None, out: str) -> bool:
         """Render a 2x2 4-view contact sheet."""
