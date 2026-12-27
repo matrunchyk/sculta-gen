@@ -49,7 +49,7 @@ The **Inspector** tab on every job page is a DevTools-style element picker for 3
 - **Iterative Refine with comments:** Ask for changes in plain language and add 1–3 iterations; finished iterations are restored from checkpoints, so only the new ones call the model. Refine builds on the previous successful script and keeps existing part names unless you explicitly ask for a redesign.
 - **Editable parametric CAD:** Clean `build.py` scripts via `sculta_dsl`, compiled with `sculta 0.5.1` inside a sandboxed subprocess (`python -I`, zero host secrets).
 - **Self-healing iteration loop:** World-space connectivity analysis and `sculta lint --scene --json` feed gaps and floating parts back into the next prompt.
-- **Headless Blender PBR & Cycles:** Per-node bevel, smooth normals, PBR polish, and 2×2 studio render sheets.
+- **Headless Blender PBR & Cycles:** Per-node bevel, smooth normals, PBR polish, and 2×2 studio render sheets. `SCULTA_GEN_BLENDER_RENDER=false` keeps the post-processed GLB and skips only the Cycles studio render.
 - **On-demand CAD & 3D-print exports:** `STL`, `STEP`, `3MF`, `USDZ`, `OBJ`, and 3-view orthographic `SVG` blueprints with bore callouts.
 - **Zero-API-cost subscriptions:** Run on your `codex`, `claude`, or `agent` CLI subscription via `sculta-gen bridge` or native `--provider cli`.
 - **Friend-assisted distributed workers:** Friends join with one `sculta-gen connect` command over `ngrok`, using scoped, revocable `sg_*` worker tokens; worker/Blender pipelining keeps them busy while jobs render.

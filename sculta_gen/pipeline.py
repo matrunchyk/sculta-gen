@@ -21,7 +21,8 @@ from .connectivity import analyze_glb_connectivity, prompt_section, summarize
 from .providers import get_provider, normalize_provider
 from .rig import apply_rig_to_glb, extract_rig
 from .pricing import cost_breakdown, split_usage
-from .postprocess import DEFAULT_TIMEOUT_S as BLENDER_TIMEOUT_S, blender_version, resolve_blender, run_blender_post
+from .postprocess import (DEFAULT_TIMEOUT_S as BLENDER_TIMEOUT_S, blender_render_enabled, blender_version,
+                          resolve_blender, run_blender_post)
 from .sculta_runner import ScultaRunner, lint_prompt_section, lint_summary, run_lint
 
 INPUT_MODES = ("auto", "single", "multiview")
@@ -708,7 +709,8 @@ def _postprocess_iteration(raw_glb: str, post_glb: str, sheet: str, label: str, 
     studio = sheet[:-4] + "_studio.png"
     try:
         kw = {"cancel_event": cancel_event} if _accepts_kwarg(run_blender_post, "cancel_event") else {}
-        st = run_blender_post(raw_glb, post_glb, studio, blender_bin=blender_bin, timeout=timeout, log=log, **kw)
+        render_png = studio if blender_render_enabled() else None
+        st = run_blender_post(raw_glb, post_glb, render_png, blender_bin=blender_bin, timeout=timeout, log=log, **kw)
     except JobCanceledError:
         if os.path.exists(studio):
             os.remove(studio)
@@ -723,7 +725,9 @@ def _postprocess_iteration(raw_glb: str, post_glb: str, sheet: str, label: str, 
             f"(meshes={st.get('meshes')} beveled={st.get('beveled')} faces {st.get('faces_before')}->{st.get('faces_after')}; "
             f"PBR glass={len(mats['glass'])} paint={len(mats['paint'])} metal={len(mats['metal'])} "
             f"rubber={len(mats['rubber'])} emissive={len(mats['emissive'])})")
-        if st.get("rendered"):
+        if st.get("render_disabled"):
+            log(f"{label}: Cycles studio render disabled; keeping the sculta render")
+        elif st.get("rendered"):
             log(f"{label}: Cycles CPU studio 2x2 render done in {st.get('render_elapsed_s')}s")
         else:
             log(f"{label}: Cycles studio render failed; keeping the sculta render")
@@ -870,6 +874,7 @@ def generate_model(image_path: str, opts: GenOptions,
     try:
         max_sculta_bytes = configured_max_sculta_bytes()
         env_build_timeout = configured_build_timeout_s()
+        studio_render = blender_render_enabled()
     except ValueError as e:
         raise GenerationError(str(e)) from None
     if opts.build_timeout is None:
@@ -913,8 +918,9 @@ def generate_model(image_path: str, opts: GenOptions,
         log("WARNING: Blender post-process requested but no working 'blender' binary was found; "
             "falling back to the raw sculta GLB and sculta renders")
     elif post_active:
-        log(f"Blender post-process enabled (Blender {blender_ver}): bevel + smooth normals + PBR polish "
-            "+ Cycles CPU studio render per iteration")
+        log(f"Blender post-process enabled (Blender {blender_ver}): bevel + smooth normals + PBR polish"
+            + (" + Cycles CPU studio render per iteration" if studio_render
+               else "; Cycles studio render disabled (SCULTA_GEN_BLENDER_RENDER)"))
     else:
         log("Blender post-process disabled for this job (raw sculta GLB + sculta renders)")
 
@@ -1148,6 +1154,7 @@ def generate_model(image_path: str, opts: GenOptions,
                                     "postprocess_elapsed_s": pp0.get("postprocess_elapsed_s"),
                                     "render_elapsed_s": pp0.get("render_elapsed_s"),
                                     "studio_render": bool(pp0.get("rendered")),
+                                    "studio_render_disabled": bool(pp0.get("render_disabled")),
                                     "error": pp0.get("error")} if pp0 is not None else None),
                    "connectivity": {"status": conn0.get("status"),
                                     "connected_components": conn0.get("connected_components"),
@@ -1410,6 +1417,7 @@ def generate_model(image_path: str, opts: GenOptions,
                                          "postprocess_elapsed_s": pp.get("postprocess_elapsed_s"),
                                          "render_elapsed_s": pp.get("render_elapsed_s"),
                                          "studio_render": bool(pp.get("rendered")),
+                                         "studio_render_disabled": bool(pp.get("render_disabled")),
                                          "error": pp.get("error")} if pp is not None else None),
                         "connectivity": {"status": conn.get("status"),
                                          "connected_components": conn.get("connected_components"),
@@ -1455,8 +1463,10 @@ def generate_model(image_path: str, opts: GenOptions,
         pst["final_render"] = "blender_cycles" if (applied and ppb.get("rendered")) else "sculta"
         if ppb is not None:
             for k in ("postprocess_elapsed_s", "render_elapsed_s", "elapsed_s", "meshes", "beveled", "bevel_skipped",
-                      "merged_verts", "faces_before", "faces_after", "glass", "paint", "rubber", "metal", "emissive"):
+                      "merged_verts", "faces_before", "faces_after", "glass", "paint", "rubber", "metal", "emissive",
+                      "render_disabled"):
                 pst[k] = ppb.get(k)
+            pst["studio_render_disabled"] = bool(ppb.get("render_disabled"))
             if not applied:
                 pst["fallback_reason"] = str(ppb.get("error") or "blender failed")[:500]
         pst["iterations"] = [{"iteration": r_.get("iteration"), **(r_.get("postprocess") or {})}

@@ -51,7 +51,7 @@ Practical, copy-pasteable setups ranging from a single quick render to a multi-f
     <Tabs items={['Terminal 1 (Host Bridge)', 'Terminal 2 (Docker Server)']}>
       <Tab value="Terminal 1 (Host Bridge)">
         ```bash
-        pip install git+https://github.com/matrunchyk/sculta-gen.git@v0.17.0
+        pip install git+https://github.com/matrunchyk/sculta-gen.git@v0.18.0
         sculta-gen bridge --host 127.0.0.1 --port 8765 --default-backend codex
         ```
       </Tab>
@@ -167,7 +167,7 @@ Practical, copy-pasteable setups ranging from a single quick render to a multi-f
 
     ```bash
     # Friend 1
-    pip install git+https://github.com/matrunchyk/sculta-gen.git@v0.17.0
+    pip install git+https://github.com/matrunchyk/sculta-gen.git@v0.18.0
     sculta-gen connect --server https://<your-ngrok> --token <tok> --backend codex --name bob-codex
 
     # Friend 2
@@ -306,6 +306,7 @@ Practical, copy-pasteable setups ranging from a single quick render to a multi-f
     - `SCULTA_GEN_BLENDER_CONCURRENCY=1` (keep at `1` so only one Blender process renders at a time).
     - `SCULTA_GEN_BLENDER_THREADS=4` (cap Cycles CPU threads to leave headroom for the OS and parallel workers).
     - `SCULTA_GEN_BLENDER_TIMEOUT=300` (raise from the `120 s` default for high-part-count assemblies).
+    - `SCULTA_GEN_BLENDER_RENDER=false` (keep Blender mesh post-processing, skip the Cycles studio render, and keep the sculta preview sheet).
 
     To skip Blender entirely for ultra-fast prototyping, pass `--no-postprocess` (CLI) or `postprocess=false` (`POST /jobs`).
   </Accordion>
