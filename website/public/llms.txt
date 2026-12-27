@@ -5,7 +5,7 @@
 Canonical docs: https://matrunchyk.github.io/sculta-gen/
 Repository: https://github.com/matrunchyk/sculta-gen
 Docker Hub: https://hub.docker.com/r/matrunchyk/sculta-gen
-Latest release: v0.16.0
+Latest release: v0.17.0
 
 ## Key Features
 
