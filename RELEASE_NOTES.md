@@ -1,5 +1,11 @@
 # Release Notes
 
+## v0.19.0 (2026-12-27)
+
+### Features
+
+- preserve GLB scenes, recover rig bindings and fix dashboard playback (9543d42)
+
 ## v0.18.0 (2026-12-27)
 
 ### Features
