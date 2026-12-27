@@ -1,5 +1,15 @@
 # Release Notes
 
+## v0.17.0 (2026-12-27)
+
+### Features
+
+- make refine incremental and configurable build budgets (#1) (776b528)
+
+### Other
+
+- add 3D Inspector demo GIF and showcase recent dashboard features (ac0fbea)
+
 ## v0.16.0 (2026-12-26)
 
 ### Features
