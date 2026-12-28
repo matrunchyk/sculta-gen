@@ -1,5 +1,11 @@
 # Release Notes
 
+## v0.21.0 (2026-12-28)
+
+### Features
+
+- upgrade bundled sculta to v0.6.0 (#9) (01e3f57)
+
 ## v0.20.0 (2026-12-27)
 
 ### Features
