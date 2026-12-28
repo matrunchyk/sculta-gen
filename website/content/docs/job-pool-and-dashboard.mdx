@@ -67,7 +67,7 @@ With `SCULTA_GEN_AUTO_PAUSE_ON_RATE_LIMIT=true` (the **default**):
 
 - Live queue bar (paused/running state, queued/paused/running/done counts, Pause/Resume Queue, Resume All, Pause All).
 - Live **Workers** status strip showing connected `sculta-gen connect` peers, backends, active slots, completed counts, and cooldown timers.
-- Job cards with thumbnails, status, USD cost estimate, connectivity/lint badges, and per-job Pause/Resume/Cancel actions. Status filters include **Canceled**.
+- Job cards with thumbnails, status, USD cost estimate, sculta face counts, instance-weighted scene triangle counts, connectivity/lint badges, and per-job Pause/Resume/Cancel actions. Missing counts stay unlabeled as unavailable rather than zero. Status filters include **Canceled**.
 - Multi-file **+ New Job** modal with **Add paused (to pool)**.
 
 ### 2. Job Detail (`/dashboard/jobs/{id}`)
@@ -75,7 +75,8 @@ With `SCULTA_GEN_AUTO_PAUSE_ON_RATE_LIMIT=true` (the **default**):
 - **Input vs Render**: side-by-side comparison of the normalized reference photo and the studio 2×2 Cycles render sheet.
 - **3D Preview** (Three.js): orbit camera, wireframe toggle, reflective matte studio floor, and interactive **Rig Controls** (open hinged doors, swing booms/arms/buckets, spin wheels, toggle emissive headlights/beacons, recolor `paint_*` materials). `metrics.json` `delivery.rig` records bound controls, inventory mismatches, fused door geometry, passive emitters, sampled travel contact versus conservative sweep warnings, and intentional pivot offsets. A working light switch can still be flagged when its inventory group does not match.
 - **Inspector**: DevTools-style 3D element inspector with a scene tree, layer isolation, and part-targeted Refine. See [3D Inspector](#3d-inspector).
-- **Iterations**: browse every `v1`, `v2`, `v3` sheet, hero render, repair count, and eval JSON.
+- **Iterations**: browse every `v1`, `v2`, `v3` sheet, hero render, repair count, and eval JSON. Iteration stats list sculta faces, inspect triangles, scene triangles, and stored triangles separately.
+- **Metrics**: Faces come from `sculta inspect`. Scene triangles count every placed instance. Stored triangles count each mesh once. After delivery, connectivity uses the final GLB report when it is complete.
 - **Downloads & Exports**: `model.glb`, `model_raw.glb`, `rig.json`, `build.py`, `model.sculta`, `STL`, `STEP`, `3MF`, `USDZ`, `OBJ`, and 3-view orthographic `SVG` blueprint.
 - **Live Log Tail**: real-time streaming of LLM chunks, connectivity reports, lint findings, and Blender progress.
 - **Cancel**: on a `running`, `queued`, or `paused` job, a subtle **Cancel** button with an inline **Confirm cancel** / **Keep** confirmation (see [Canceling a job](#canceling-a-job)).

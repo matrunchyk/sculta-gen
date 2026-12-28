@@ -114,7 +114,13 @@ curl -X POST http://localhost:8000/jobs/$JOB_ID/refine \
 | `max_repairs` | `3` | Syntax auto-repair attempts per iteration |
 | `max_image_size` | `1600` | Long-edge normalization size in pixels |
 | `builder_mode` | `python` | `python` (parametric `build.py`) or `sculta` (raw `.sculta`) |
-| `postprocess` | `true` | Enable headless Blender PBR polish & Cycles 2×2 render |
+| `postprocess` | `true` | Enable lightweight GLB processing and the optional Cycles 2×2 render |
+| `cleanup` | `true` | Fill missing normals on compatible geometry |
+| `polish_materials` | `true` | Apply named PBR finishes (glass, paint, rubber, metal, emissive) |
+| `studio_render` | `true` | Render the Cycles studio sheet after processing |
+| `bevel` | `false` | Opt-in chamfer of eligible closed axis-aligned boxes |
+| `smooth_by_angle` | `false` | Optional 37° smooth shading |
+| `weighted_normals` | `false` | Optional weighted normals |
 | `lint_profile` | `""` | `general`, `mechanical`, `print`, `visual` (alias: `prop`, `asset`; empty = `$SCULTA_GEN_LINT_PROFILE`) |
 | `paused` | `false` | `true` stores the job as `paused` in the pool (also allows `provider=worker` before workers connect) |
 | `base_url` | `""` | Optional per-job OpenAI-compatible base URL for `provider=openai-compat` |

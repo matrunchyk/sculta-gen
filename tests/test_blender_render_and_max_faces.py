@@ -32,7 +32,7 @@ if "--version" in sys.argv:
 a = sys.argv[sys.argv.index("--") + 1:]
 open(os.path.join(os.path.dirname(__file__), "blender_argv.txt"), "w").write("\n".join(a))
 shutil.copyfile(a[0], a[1])
-stats = {"blender_version": "4.2.23 LTS", "meshes": 1, "beveled": 1, "faces_before": 6, "faces_after": 6,
+stats = {"blender_version": "4.2.23 LTS", "meshes": 1, "beveled": 1, "triangles_before": 6, "triangles_after": 6,
          "postprocess_elapsed_s": 0.1, "render_elapsed_s": None, "glass": [], "paint": [],
          "metal": [], "rubber": [], "emissive": [], "ok": True}
 if len(a) > 2 and not a[2].startswith("--"):

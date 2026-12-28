@@ -1253,7 +1253,7 @@ if "--version" in sys.argv:
 a = sys.argv[sys.argv.index("--") + 1:]
 assert "OPENAI_API_KEY" not in os.environ, "secret leaked to blender"
 shutil.copyfile(a[0], a[1])
-stats = {"blender_version": "4.2.23 LTS", "meshes": 3, "beveled": 3, "faces_before": 10, "faces_after": 40,
+stats = {"blender_version": "4.2.23 LTS", "meshes": 3, "beveled": 3, "triangles_before": 10, "triangles_after": 40,
          "postprocess_elapsed_s": 0.1, "render_elapsed_s": None, "glass": [], "paint": ["paint_primary"],
          "metal": [], "rubber": [], "emissive": [], "ok": True}
 if len(a) > 2 and not a[2].startswith("--"):
