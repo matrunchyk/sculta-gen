@@ -150,6 +150,10 @@ def emitters(g, paths, rig, report, protected, allow):
             continue
         if key in protected:
             classes[key] = "declared static or excluded"
+            report.setdefault("emission_evidence", {})[key] = {
+                "owners": [g["nodes"][j].get("name", "") for j in ids],
+                "reason": "inventory or removed list excludes this emitter",
+            }
             continue
         if not allow or any(paths[j] in protected or g["nodes"][j].get("name") in protected for j in ids):
             continue
@@ -244,6 +248,10 @@ def emitters(g, paths, rig, report, protected, allow):
             or all_parts("reflector")
         ):
             classes[key] = "passive candidate"
+            report.setdefault("emission_evidence", {})[key] = {
+                "owners": parts,
+                "reason": "decorative or structural emission kept without a switch",
+            }
             continue
         if link and specs.get(link, {}).get("light") and names[link] == 1:
             src = specs[link]["light"]
@@ -255,10 +263,18 @@ def emitters(g, paths, rig, report, protected, allow):
         elif role:
             spec["light"] = {"role": role, "mode": "toggle"}
         else:
+            report.setdefault("emission_evidence", {})[key] = {
+                "owners": parts,
+                "reason": "emissive material without a declared role or matching lamp",
+            }
             continue
         spec.setdefault("tags", []).append("emissive")
         specs[key] = spec
         classes[key] = "linked" if link else "inferred " + role
+        report.setdefault("emission_evidence", {})[key] = {
+            "owners": parts,
+            "reason": classes[key],
+        }
 
 
 def rim_paint(g, paths, rig, report, protected):
@@ -336,3 +352,161 @@ def vehicle_materials(g, paths, specs):
             k.endswith("_paint") or (k.endswith("_rim") and all(n.startswith("rim_") for n in names))
         ):
             specs[k] = {"tags": ["paintable"]}
+
+
+LEAF = re.compile(r"(door|sash|casement|leaf)", re.IGNORECASE)
+
+
+def _inventory_items(raw):
+    items = raw.get("inventory", []) if isinstance(raw, dict) else []
+    return [x for x in items if isinstance(x, dict)] if isinstance(items, list) else []
+
+
+def classify_missing_declaration(paths, raw, report):
+    """A missing rig is unknown interaction, never proof that the model is static."""
+    declared = bool(
+        isinstance(raw, dict)
+        and (raw.get("nodes") or raw.get("materials") or raw.get("inventory") or raw.get("complete"))
+    )
+    if declared:
+        report["declaration"] = "present"
+        return
+    candidates = [
+        path
+        for path in paths.values()
+        if re.search(
+            r"(?:^|[/_ ])(?:door|drawer|wheel|steering|sash|casement|tire|beacon|headlight|lamp|hinge|rotor)(?:$|[_ /])",
+            path,
+            re.IGNORECASE,
+        )
+    ]
+    report["declaration"] = "missing"
+    report["undeclared_candidates"] = candidates
+    if candidates:
+        report.setdefault("issues", []).append(
+            ["inventory", "missing declaration; named candidates: " + ", ".join(candidates[:12])]
+        )
+    else:
+        report.setdefault("issues", []).append(
+            ["inventory", "missing declaration and no named motion or lamp candidates; interaction unknown"]
+        )
+
+
+def fused_leaves(g, binary, paths, raw, report):
+    """Paired leaves baked into one mesh cannot receive independent hinges."""
+    from .steering import geometry
+
+    inventory = _inventory_items(raw)
+    wanted = []
+    for item in inventory:
+        if item.get("action") != "hinge":
+            continue
+        role = str(item.get("role", ""))
+        targets = [k for k in item.get("targets") or [] if isinstance(k, str)]
+        if item.get("count", len(targets)) >= 2 and (
+            LEAF.search(role) or any(LEAF.search(t) for t in targets)
+        ):
+            wanted.extend(targets or [role])
+    if len(wanted) < 2:
+        return
+    bound = []
+    from .rig import scene_index, _pick_node_indices
+
+    _, index = scene_index(g)
+    for name in wanted:
+        ids = _pick_node_indices(g, name, index)
+        if len(ids) == 1:
+            bound.append(name)
+    if len(set(bound)) >= 2:
+        return
+    fused = []
+    for i, path in paths.items():
+        leaf = path.split("/")[-1]
+        if not re.fullmatch(r"doors?|sashes|casements|leaves", leaf, re.IGNORECASE):
+            continue
+        node = g["nodes"][i]
+        if "mesh" not in node or not binary:
+            fused.append(path)
+            continue
+        chunks = list(geometry(g, binary, i))
+        if not chunks:
+            continue
+        v = np.vstack([q for _, q in chunks])
+        span = np.ptp(v, axis=0)
+        axis = 0 if span[0] >= span[2] else 2
+        if v[:, axis].min() < -0.05 * max(span[axis], 1e-6) and v[:, axis].max() > 0.05 * max(span[axis], 1e-6):
+            fused.append(path)
+    if not fused:
+        return
+    report["fused_geometry"] = fused
+    report.setdefault("issues", []).append(
+        [fused[0], "fused door geometry: split paired leaves into independent meshes"]
+    )
+
+
+def reconcile_light_groups(raw, rig, report):
+    """Assign an inventory light group when the bound switch already matches.
+
+    A working switch without a group stays usable. Inventory consistency is
+    recorded separately from illumination.
+    """
+    inventory = _inventory_items(raw)
+    lights = []
+    for kind in ("nodes", "materials"):
+        for name, spec in rig.get(kind, {}).items():
+            if spec.get("light"):
+                lights.append((kind, name, spec))
+    notes = report.setdefault("light_groups", [])
+    for item in inventory:
+        group = item.get("group")
+        if not isinstance(group, str) or not group:
+            continue
+        targets = [k for k in item.get("targets") or [] if isinstance(k, str)]
+        matched = [(k, n, s) for k, n, s in lights if n in targets or s.get("light", {}).get("role") == group]
+        if targets:
+            matched = [(k, n, s) for k, n, s in lights if n in targets]
+        if not matched:
+            notes.append({"group": group, "status": "no bound light", "switch": "missing"})
+            continue
+        for kind, name, spec in matched:
+            light = spec["light"]
+            current = light.get("group")
+            role = str(light.get("role") or "")
+            tags = spec.get("tags") or []
+            compatible = current == group or (
+                not current
+                and (
+                    role == group
+                    or group in tags
+                    or (group == "beacon" and (role == "beacon" or light.get("mode") == "blink" or "beacon" in tags))
+                )
+            )
+            if current == group:
+                notes.append({"target": name, "group": group, "status": "matched", "switch": "working"})
+            elif compatible:
+                light["group"] = group
+                notes.append(
+                    {
+                        "target": name,
+                        "group": group,
+                        "status": "assigned from inventory",
+                        "switch": "working",
+                    }
+                )
+            else:
+                notes.append(
+                    {
+                        "target": name,
+                        "group": group,
+                        "status": "inventory mismatch",
+                        "switch": "working" if light else "missing",
+                    }
+                )
+                report.setdefault("issues", []).append([name, "unexpected light group"])
+
+
+def classify_ambiguous(name, index, paths, report):
+    ids = index.get(name, [])
+    candidates = [paths[i] for i in ids]
+    report.setdefault("ambiguous", {})[name] = candidates
+    return "ambiguous node: " + ", ".join(candidates) if candidates else "ambiguous node"

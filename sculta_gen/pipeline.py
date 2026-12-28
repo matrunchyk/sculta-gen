@@ -284,7 +284,7 @@ RIG_INSTRUCTIONS = (
     "revision, including an explicit empty rig for removed actions. Preserve prior working controls. "
     "Check local axes and pivots, independent leaves, handles attached to their moving parent, "
     "wheel centers, paired emitters, separate paint and fixed trim. Check clearance through travel. "
-    "Use light.group only for shared switches. Never infer switches from emission alone.\n"
+    "Use light.group only for shared switches. If inventory names a group, set the same light.group on every member. Never infer switches from emission alone.\n"
     "For a road vehicle with front steering, set top-level steering:true in the rig. Use four separate "
     "wheel_fl, wheel_fr, wheel_rl, wheel_rr spin groups with local hub origins, all in one vehicle frame. "
     "Each wheel includes its tire, rim and moving hub. Keep suspension and body fixed. Leave room to "
@@ -601,7 +601,7 @@ Image 2 is a 4-angle contact sheet of renders (made by sculta) of the model prod
 
 Compare the renders with the reference from all these views (note that the render's orientation may differ from the reference's; compare corresponding sides). Identify the biggest gaps in overall shape/silhouette, proportions, part placement/alignment (floating, detached, intersecting or misaligned parts, joints that do not share coordinates), missing or wrong details, and materials/colors.
 {incremental_refine_guidance()}
-Each pass should add the next missing reference-backed details while preserving earlier ones and working controls. Spend triangles where they visibly improve the result. Reclaim waste from the most expensive meshes first. Increasing segment counts alone is not added detail. For potential steering contacts inspect the named obstacles and reshape the wheel wells around the sweep, keeping the wheel size and full travel.
+Each pass should add the next missing reference-backed details while preserving earlier ones and working controls. Spend triangles where they visibly improve the result. Reclaim waste from the most expensive meshes first. Increasing segment counts alone is not added detail. For steering and door travel, treat sampled surface contact, conservative sweep warnings and intentional pivot offsets as separate findings. Inspect the named obstacle parts and reshape clearance around the full travel, keeping wheel size, hinge origins and independent leaves. Split fused door geometry into separate meshes instead of binding two hinges to one leaf.
 The result (iteration {it_next}) must still compile with sculta eval --scene, and visible parts must not use underscore-prefixed names.
 {budgets}{conn}{reference}{dsl}
 Current {"build.py" if lang == "python" else "script"}:
@@ -1545,6 +1545,13 @@ def generate_model(image_path: str, opts: GenOptions,
                              if _ce.get(key) and _nonempty(entry_path(_ce,key))}
             best["feedback"] = json.dumps({"triangle_cost":rec["triangle_cost"],"issues":diagnostics["issues"],
                 "unclassified_emitters":diagnostics.get("unclassified_emitters",[]),
+                "passive_emitters":diagnostics.get("passive_emitters",[]),
+                "excluded_emitters":diagnostics.get("excluded_emitters",[]),
+                "fused_geometry":diagnostics.get("fused_geometry",[]),
+                "ambiguous":diagnostics.get("ambiguous",{}),
+                "travel":diagnostics.get("travel",{}),
+                "light_groups":diagnostics.get("light_groups",[]),
+                "steering":diagnostics.get("steering",{}),
                 "intent":raw_intent})[:16000]
             save_checkpoint()
 

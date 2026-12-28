@@ -98,7 +98,15 @@ def intent(folder, it, repairs, glb, changed=False):
         )
     ]
     report["undeclared_candidates"] = candidates
-    report["issues"].append(["inventory", "no rig declaration, interaction unknown"])
+    report["declaration"] = "missing"
+    if candidates:
+        report["issues"].append(
+            ["inventory", "missing declaration; named candidates: " + ", ".join(candidates[:12])]
+        )
+    else:
+        report["issues"].append(
+            ["inventory", "missing declaration and no named motion or lamp candidates; interaction unknown"]
+        )
     if candidates and chunks and not changed and len(report["issues"]) == 1:
         from .steering import split_vehicle
 

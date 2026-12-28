@@ -396,10 +396,20 @@ def apply_rig_to_glb(
         if "material" in p
     }
     issues = report.setdefault("issues", [])
-    from .rig_checks import caster_axes, emitters, rim_paint
+    from .rig_checks import (
+        caster_axes,
+        classify_ambiguous,
+        classify_missing_declaration,
+        emitters,
+        fused_leaves,
+        reconcile_light_groups,
+        rim_paint,
+    )
     from .steering import split_vehicle, steering
 
     inventory = raw_rig.get("inventory", [])
+    if "inventory" not in report and isinstance(inventory, list):
+        report["inventory"] = inventory
     protected = (
         {k for k in (raw_rig.get("removed") or []) if isinstance(k, str)}
         if isinstance(raw_rig.get("removed"), list)
@@ -412,6 +422,7 @@ def apply_rig_to_glb(
             and isinstance(item.get("targets"), list)
         ):
             protected.update(k for k in item["targets"] if isinstance(k, str))
+    report["exclusions"] = sorted(protected)
     requested = _entries(raw_rig.get("nodes"))
 
     def totals(nodes, materials):
@@ -451,6 +462,11 @@ def apply_rig_to_glb(
     emitters(gltf, paths, rig, report, protected, augment)
     if augment:
         rim_paint(gltf, paths, rig, report, protected)
+    if not requested and not raw_rig.get("materials") and report.get("declaration") is None:
+        classify_missing_declaration(paths, raw_rig, report)
+    if rest:
+        fused_leaves(gltf, rest[0][1], paths, raw_rig, report)
+    reconcile_light_groups(raw_rig, rig, report)
 
     targets = {name: _pick_node_indices(gltf, name, index) for name in rig["nodes"]}
     if rest:
@@ -476,7 +492,12 @@ def apply_rig_to_glb(
             dropped_nodes.append(name)
             continue
         if not ids or counts[ids[0]] > 1:
-            issues.append([name, "ambiguous node" if name in index else "missing node"])
+            issues.append(
+                [
+                    name,
+                    classify_ambiguous(name, index, paths, report) if name in index else "missing node",
+                ]
+            )
             dropped_nodes.append(name)
             continue
         game = {k: v for k, v in spec.items() if k != "tags"}
@@ -575,7 +596,15 @@ def apply_rig_to_glb(
                 and not (item["parent"] == "root" and "/" not in v["binding"]["path"])
             ):
                 issues.append([key, "unexpected attachment parent"])
-            if item.get("group") and v.get("light") and v["light"].get("group") != item["group"]:
+            if (
+                item.get("group")
+                and v.get("light")
+                and v["light"].get("group") != item["group"]
+                and not any(
+                    n.get("target") == key and n.get("status") == "inventory mismatch"
+                    for n in report.get("light_groups", [])
+                )
+            ):
                 issues.append([key, "unexpected light group"])
             if (
                 action
@@ -591,6 +620,10 @@ def apply_rig_to_glb(
             issues.append([str(item.get("role", "unknown")), f"review inventory ({hits} targets)"])
     if raw_rig.get("steering") is True and not report.get("steering"):
         issues.append(["steering", "no verified wheel plane and paired front axle"])
+    if rest and matched_nodes:
+        from .clearance import hinge_travel
+
+        hinge_travel(gltf, rest[0][1], paths, matched_nodes, report)
     if not matched_nodes and not matched_mats:
         return None
     asset = gltf.setdefault("asset", {"version": "2.0"})
@@ -652,11 +685,28 @@ def check_pose(g, binary, root, name, motion, report):
     if motion["type"] == "spin" and distance > 0.05 * np.linalg.norm(hi - lo):
         from .rig_checks import clock_pair
 
+        extent = float(np.linalg.norm(hi - lo))
+        pivot = np.asarray(motion.get("pivot", [0, 0, 0]), dtype=float)
+        near_mount = False
+        if extent > 0:
+            pad = 0.02 * extent
+            local_lo = lo - pivot
+            local_hi = hi - pivot
+            inside = np.all(local_lo <= pad) and np.all(local_hi >= -pad)
+            radial = np.abs(axis) < 1e-5
+            axis_crosses = (not radial.any()) or (
+                np.all(local_lo[radial] <= pad) and np.all(local_hi[radial] >= -pad)
+            )
+            near_mount = bool(inside and axis_crosses)
         if name in report.get("swivels", {}):
             report["poses"][name]["offset_reason"] = "caster trail"
         elif clock_pair(g, root, name, axis, lo, hi):
             report["poses"][name]["offset_reason"] = "coaxial clock hands"
+        elif near_mount:
+            report["poses"][name]["offset_reason"] = "intentional pivot offset"
         else:
-            report["issues"].append([name, "check off-axis spin center"])
+            report["issues"].append(
+                [name, f"check off-axis spin center ({distance:.4f} from bounds center)"]
+            )
     if motion["type"] == "hinge" and distance > 0.55 * np.linalg.norm(hi - lo):
         report["issues"].append([name, "check remote hinge origin"])
