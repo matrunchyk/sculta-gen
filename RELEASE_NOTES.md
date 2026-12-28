@@ -1,5 +1,11 @@
 # Release Notes
 
+## v0.22.0 (2026-12-28)
+
+### Features
+
+- classify rig intent, travel contact and beacon groups (#10) (ec7fde2)
+
 ## v0.21.0 (2026-12-28)
 
 ### Features
