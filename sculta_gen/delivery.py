@@ -128,6 +128,28 @@ def measure(path):
     )
 
 
+def annotate_inspect(stats, path):
+    """Fill GLB-derived counts. Missing inspection stays missing; never coerce it to zero."""
+    out = dict(stats or {})
+    try:
+        measured = measure(path)
+    except Exception as exc:  # noqa: BLE001
+        out["measure_error"] = str(exc)[:300]
+        return out
+    out["scene_triangles"] = measured["triangles"]
+    out["stored_triangles"] = measured["stored_triangles"]
+    out["meshes"] = measured["meshes"]
+    if not isinstance(out.get("instances"), int):
+        out["instances"] = measured["instances"]
+    if not isinstance(out.get("vertices"), int):
+        out["vertices"] = measured["vertices"]
+    if not isinstance(out.get("glb_bytes"), int):
+        out["glb_bytes"] = measured["bytes"]
+    if not isinstance(out.get("glb_nodes"), int):
+        out["glb_nodes"] = measured["nodes"]
+    return out
+
+
 def repair_changes(src, dst):
     """Conservative repair contract. Permit index-only edits on unannotated geometry."""
     a, ab = read_glb(src)
@@ -219,7 +241,8 @@ def prepare(src, dst, opts):
     stats.update(
         before=before,
         meshes=before["meshes"],
-        faces_before=before["triangles"],
+        triangles_before=before["triangles"],
+        stored_triangles_before=before["stored_triangles"],
         merged_verts=0,
         beveled=0,
         skipped=Counter(),
@@ -238,10 +261,18 @@ def prepare(src, dst, opts):
     else:
         write_glb(dst, g, chunks)
     after = measure(dst)
-    stats.update(after=after, faces_after=after["triangles"], bevel_skipped=sum(stats["skipped"].values()))
+    stats.update(
+        after=after,
+        triangles_after=after["triangles"],
+        stored_triangles_after=after["stored_triangles"],
+        bevel_skipped=sum(stats["skipped"].values()),
+    )
     if after["triangles"] > before["triangles"] + stats.get("added", 0):
         raise ValueError("Unexpected triangle growth")
-    if after["bytes"] > before["bytes"] + 1024 + 512 * len(g.get("materials", [])) + stats.get("extra_bytes", 0):
+    extras_growth = max(0, after["extras_bytes"] - before["extras_bytes"])
+    if after["bytes"] > before["bytes"] + 1024 + extras_growth + 512 * len(g.get("materials", [])) + stats.get(
+        "extra_bytes", 0
+    ):
         raise ValueError("Unexpected byte growth")
     return stats
 
@@ -291,12 +322,64 @@ def chamfer_box(v, tri, transforms):
     return np.asarray(faces, dtype="<f4")
 
 
+def annotation_kind(mesh, prim):
+    extras = mesh.get("extras") or {}
+    pextras = prim.get("extras") or {}
+    if not extras and not pextras:
+        return "none"
+    if set(extras) - {"sculta_surfaces"} or set(pextras) - {"sculta_tri_surfaces", "quad_tris"}:
+        return "unsupported"
+    surfaces = extras.get("sculta_surfaces")
+    if not isinstance(surfaces, list) or not surfaces:
+        return "unsupported"
+    if any(not isinstance(s, dict) or s.get("k") != "plane" or "n" not in s or "o" not in s for s in surfaces):
+        return "unsupported"
+    return "planes"
+
+
+def rebuild_plane_surfaces(verts):
+    """Regenerate plane records for an unindexed chamfered box."""
+    verts = np.asarray(verts, dtype=float)
+    if len(verts) % 3:
+        return None
+    surfaces, codes = [], []
+    for i in range(0, len(verts), 3):
+        pts = verts[i : i + 3]
+        normal = np.cross(pts[1] - pts[0], pts[2] - pts[0])
+        length = float(np.linalg.norm(normal))
+        if length < 1e-14:
+            return None
+        normal = normal / length
+        found, sense = None, 1
+        for idx, surf in enumerate(surfaces):
+            sn = np.asarray(surf["n"], dtype=float)
+            so = np.asarray(surf["o"], dtype=float)
+            if abs(abs(float(np.dot(sn, normal))) - 1) < 1e-4 and abs(float(np.dot(sn, pts[0] - so))) < 1e-4:
+                found = idx
+                sense = 1 if float(np.dot(sn, normal)) > 0 else -1
+                break
+        if found is None:
+            axis = np.eye(3)[int(np.argmin(np.abs(normal)))]
+            tangent = np.cross(normal, axis)
+            tangent /= np.linalg.norm(tangent)
+            surfaces.append(dict(k="plane", n=normal.tolist(), o=pts[0].tolist(), x=tangent.tolist()))
+            found, sense = len(surfaces) - 1, 1
+        codes.append(sense * (found + 1))
+    rle = []
+    for code in codes:
+        if rle and rle[-1][1] == code:
+            rle[-1][0] += 1
+        else:
+            rle.append([1, code])
+    return surfaces, rle
+
+
 def edit_meshes(g, chunks, opts, stats):
     binary = bytearray(chunks[0][1])
     uses = {}
     for i, t in instances(g):
         uses.setdefault(i, []).append(t)
-    budget = min(50000, max(32, stats["faces_before"] // 4))
+    budget = min(50000, max(32, stats["triangles_before"] // 4))
 
     def append(data, position=False):
         data = np.asarray(data, dtype="<f4")
@@ -325,7 +408,8 @@ def edit_meshes(g, chunks, opts, stats):
                 mat = g["materials"][p["material"]] if "material" in p else {}
                 growth = 32 * len(uses[i])
                 reason = None
-                if mesh.get("extras") or p.get("extras") or len(mesh["primitives"]) != 1:
+                kind = annotation_kind(mesh, p)
+                if kind == "unsupported" or len(mesh["primitives"]) != 1:
                     reason = "surface or material boundaries"
                 elif (
                     mat.get("alphaMode", "OPAQUE") != "OPAQUE"
@@ -341,13 +425,20 @@ def edit_meshes(g, chunks, opts, stats):
                     reason = "authored smooth"
                 else:
                     new = chamfer_box(v, tri, uses[i])
+                    rebuilt = rebuild_plane_surfaces(new) if new is not None and kind == "planes" else None
                     if new is None:
                         reason = "not a large flat box"
+                    elif kind == "planes" and rebuilt is None:
+                        reason = "surface remap failed"
                     else:
                         v = new
                         tri = np.arange(len(v)).reshape(-1, 3)
                         attrs["POSITION"] = append(v, True)
                         p.pop("indices", None)
+                        if rebuilt is not None:
+                            mesh["extras"] = {"sculta_surfaces": rebuilt[0]}
+                            p["extras"] = {"sculta_tri_surfaces": rebuilt[1]}
+                            stats["surfaces_remapped"] = stats.get("surfaces_remapped", 0) + 1
                         stats["beveled"] += 1
                         stats["added"] = stats.get("added", 0) + growth
                         budget -= growth
@@ -378,7 +469,8 @@ def edit_meshes(g, chunks, opts, stats):
                     stats["skipped"]["hard edge or unused vertex"] += 1
                     continue
                 result = np.repeat(unit, 3, axis=0)
-            if "NORMAL" not in attrs or not np.allclose(result, _accessor(g, chunks[0][1], attrs["NORMAL"])):
+            old_normals = None if beveled or "NORMAL" not in attrs else _accessor(g, chunks[0][1], attrs["NORMAL"])
+            if old_normals is None or old_normals.shape != result.shape or not np.allclose(result, old_normals):
                 attrs["NORMAL"] = append(result)
                 stats["normals"] += 1
     if len(binary) != len(chunks[0][1]):

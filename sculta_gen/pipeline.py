@@ -21,7 +21,7 @@ from .connectivity import analyze_glb_connectivity, prompt_section, summarize
 from .providers import get_provider, normalize_provider
 from pathlib import Path
 from .rig import apply_rig_to_glb, extract_rig
-from .delivery import options, digest, triangle_cost
+from .delivery import options, digest, triangle_cost, annotate_inspect
 from .recovery import intent, deliver
 from .sculta_runner import normalize_lint_profile, sculta_version
 from .pricing import cost_breakdown, split_usage
@@ -763,7 +763,7 @@ def _postprocess_iteration(raw_glb: str, post_glb: str, sheet: str, label: str, 
             os.replace(studio, sheet)
         mats = {k: st.get(k) or [] for k in ("glass", "paint", "rubber", "metal", "emissive")}
         log(f"{label}: Blender post-process ok in {st.get('postprocess_elapsed_s')}s "
-            f"(meshes={st.get('meshes')} beveled={st.get('beveled')} faces {st.get('faces_before')}->{st.get('faces_after')}; "
+            f"(meshes={st.get('meshes')} beveled={st.get('beveled')} triangles {st.get('triangles_before')}->{st.get('triangles_after')}; "
             f"PBR glass={len(mats['glass'])} paint={len(mats['paint'])} metal={len(mats['metal'])} "
             f"rubber={len(mats['rubber'])} emissive={len(mats['emissive'])})")
         if st.get("render_disabled"):
@@ -1471,7 +1471,7 @@ def generate_model(image_path: str, opts: GenOptions,
                     _ce["post_glb_file"] = f"v{it}_post.glb" if (pp.get("ok") and _nonempty(post_glb)) else None
                     _ce["sheet_rendered"] = bool(sheet_ok)
                     save_checkpoint()
-            stats = runner.inspect_glb(glb, spath)
+            stats = annotate_inspect(runner.inspect_glb(glb, spath), glb)
             try:
                 conn = analyze_glb_connectivity(glb)
             except Exception as e:  # noqa: BLE001
@@ -1501,7 +1501,10 @@ def generate_model(image_path: str, opts: GenOptions,
                            "postprocess": pp, "lint": lint_brief,
                            "rig":diagnostics,"variant":variant,"repair": (info or {}).get("repair")}, f, indent=2)
             rec.update({"hero_rendered": hero_ok, "sheet_rendered": sheet_ok,
-                        "faces": stats.get("faces"), "parts": stats.get("parts"),
+                        "faces": stats.get("faces"), "tris": stats.get("tris"),
+                        "scene_triangles": stats.get("scene_triangles"),
+                        "stored_triangles": stats.get("stored_triangles"),
+                        "parts": stats.get("parts"),
                         "instances": stats.get("instances"),
                         "watertight": stats.get("watertight"), "glb_bytes": stats.get("glb_bytes"),
                         "strict": not relaxed, "warnings": warns,
@@ -1513,12 +1516,13 @@ def generate_model(image_path: str, opts: GenOptions,
                                          "error": pp.get("error")} if pp is not None else None),
                         "connectivity": {"status": conn.get("status"),
                                          "connected_components": conn.get("connected_components"),
-                                         "floating_count": conn.get("floating_count", 0),
+                                         "floating_count": conn.get("floating_count"),
                                          "floating_parts": [f_.get("name") for f_ in conn.get("floating_parts") or []]},
                         "lint": lint_brief, "repair": (info or {}).get("repair")})
             metrics["iterations"].append(rec)
             save()
-            log(f"v{it}: compiled (repairs={repairs}) faces={stats.get('faces')} sheet={sheet_ok}")
+            log(f"v{it}: compiled (repairs={repairs}) faces={stats.get('faces')} "
+                f"tris={stats.get('tris')} scene_triangles={stats.get('scene_triangles')} sheet={sheet_ok}")
             resp = os.path.join(itdir, f"v{it}_repair{repairs}_response.txt" if repairs else f"v{it}_response.txt")
             build_py = binfo.get("build_py") if mode == "python" else None
             set_best_prev(it, spath, glb, model_glb, pp, hero, hero_ok, sheet, sheet_ok, resp, mode, build_py,
@@ -1570,7 +1574,8 @@ def generate_model(image_path: str, opts: GenOptions,
         pst["final_render"] = "blender_cycles" if (applied and ppb.get("rendered")) else "sculta"
         if ppb is not None:
             for k in ("postprocess_elapsed_s", "render_elapsed_s", "elapsed_s", "meshes", "beveled", "bevel_skipped",
-                      "merged_verts", "faces_before", "faces_after", "glass", "paint", "rubber", "metal", "emissive",
+                      "merged_verts", "triangles_before", "triangles_after", "stored_triangles_before",
+                      "stored_triangles_after", "glass", "paint", "rubber", "metal", "emissive",
                       "render_disabled"):
                 pst[k] = ppb.get(k)
             pst["studio_render_disabled"] = bool(ppb.get("render_disabled"))
@@ -1607,10 +1612,19 @@ def generate_model(image_path: str, opts: GenOptions,
             repair = frec.get("repair") or {}
             stages.update(direct=repair.get("direct",stages["selected"]),repair=repair)
             metrics["delivery"] = stages
-            metrics["final_connectivity"] = analyze_glb_connectivity(str(model))
+            try:
+                metrics["final_connectivity"] = analyze_glb_connectivity(str(model))
+            except Exception as e:  # noqa: BLE001
+                metrics["final_connectivity"] = {"status": "error", "error": f"{type(e).__name__}: {e}"[:300]}
             baseline = best.get("connectivity") or {}
             final = metrics["final_connectivity"]
-            if any(final.get(k,0) > baseline.get(k,0) for k in ("connected_components","floating_count") if k in baseline):
+            keys = ("connected_components", "floating_count")
+            if (
+                final.get("status") not in (None, "error")
+                and baseline.get("status") not in (None, "error")
+                and all(isinstance(final.get(k), int) and isinstance(baseline.get(k), int) for k in keys)
+                and any(final[k] > baseline[k] for k in keys)
+            ):
                 raise GenerationError("Delivery increased disconnected components")
             stages["source_sha256"] = digest(best["script"])
             stages["compiled_with"] = "strict" if frec.get("strict") else "--no-strict"
@@ -1618,7 +1632,9 @@ def generate_model(image_path: str, opts: GenOptions,
                 pst.update({k:ppb.get(k) for k in ("skipped","normals","before","after")})
         except (ValueError, KeyError) as exc:
             raise GenerationError(f"Delivery validation failed: {exc}") from exc
-        metrics["glb"] = runner.inspect_glb(str(model), os.path.join(out,"model.sculta"))
+        metrics["glb"] = annotate_inspect(
+            runner.inspect_glb(str(model), os.path.join(out, "model.sculta")), str(model)
+        )
         metrics["glb"]["strict"] = frec.get("strict")
         metrics["glb"]["warnings"] = frec.get("warnings")
         metrics["status"] = "completed"

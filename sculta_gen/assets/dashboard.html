@@ -99,6 +99,7 @@
   .pill.wt-no { background: #4a3a17; color: #f2c66b; text-transform: none; }
   .pill.conn-ok { background: #163d2d; color: #6fe0aa; text-transform: none; cursor: default; }
   .pill.conn-warn { background: #4a3a17; color: #f2c66b; text-transform: none; cursor: help; }
+  .pill.conn-na { background: #2a3140; color: #c5cedb; text-transform: none; cursor: help; }
   .dl.export-chips a.chip { border-radius: 999px; font-size: 12px; padding: 4px 10px; }
   .pill.builder { background: #232a38; color: #b8c2d4; text-transform: none; }
 
@@ -1013,6 +1014,12 @@
     return end ? end - start : null;
   }
   function fmtNum(n) { return typeof n === "number" ? n.toLocaleString("en-US") : String(n); }
+  function fmtCount(n) { return typeof n === "number" ? fmtNum(n) : "—"; }
+  function sceneTriangles(g, delivery) {
+    if (delivery && delivery.final && typeof delivery.final.triangles === "number") return delivery.final.triangles;
+    if (g && typeof g.scene_triangles === "number") return g.scene_triangles;
+    return null;
+  }
   function fmtBytes(n) {
     if (typeof n !== "number") return "";
     if (n < 1024) return n + " B";
@@ -1471,7 +1478,11 @@
       var it = j.iteration ? "iter " + j.iteration + (j.iters ? "/" + j.iters : "") : "";
       m.appendChild(el("span", null, [it, j.stage].filter(Boolean).join(" · ") || "—"));
       var g = glbStats(j);
-      if (g && typeof g.faces === "number") m.appendChild(el("span", null, fmtNum(g.faces) + " faces"));
+      var d = j.metrics && j.metrics.delivery;
+      if (g || d) {
+        m.appendChild(el("span", null, fmtCount(g && g.faces) + " faces"));
+        m.appendChild(el("span", null, fmtCount(sceneTriangles(g, d)) + " scene triangles"));
+      }
       if (g && typeof g.watertight === "boolean") m.appendChild(el("span", "pill " + (g.watertight ? "wt-ok" : "wt-no"), g.watertight ? "watertight" : "not watertight"));
       if (j.metrics) m.appendChild(el("span", "jcost", "est. " + (Object.prototype.hasOwnProperty.call(j.metrics, "cost_usd") ? fmtCost(j.metrics.cost_usd) : "n/a")));
       body.appendChild(m);
@@ -2022,16 +2033,33 @@
   }
   function renderConnectivity(j) {
     var c = $("dConn"), b = $("dBuilder");
-    var conn = j.connectivity || (j.metrics && j.metrics.connectivity) || null;
+    var raw = j.connectivity || (j.metrics && j.metrics.connectivity) || null;
+    var fin = j.final_connectivity || (j.metrics && j.metrics.final_connectivity) || null;
+    var conn = (fin && fin.status && fin.status !== "error") ? fin : raw;
+    var stage = (fin && fin.status && fin.status !== "error") ? "final" : "raw";
     if (conn && conn.status && conn.status !== "error" && typeof conn.total_parts === "number") {
       var fl = Array.isArray(conn.floating_parts) ? conn.floating_parts : [];
-      var n = typeof conn.floating_count === "number" ? conn.floating_count : fl.length;
+      var n = typeof conn.floating_count === "number" ? conn.floating_count : null;
       c.hidden = false;
-      c.className = "pill " + (n ? "conn-warn" : "conn-ok");
-      c.textContent = n ? (n + " floating part" + (n === 1 ? "" : "s")) : "0 floating parts";
-      var tip = conn.total_parts + " parts, " + conn.connected_components + " connected component" + (conn.connected_components === 1 ? "" : "s");
-      if (n) tip += "\n" + fl.map(function (f) { return "• " + f.name + " — gap " + f.gap + " to " + f.nearest_part; }).join("\n");
-      c.dataset.tip = tip;
+      if (n === null) {
+        c.className = "pill conn-na";
+        c.textContent = "Connectivity count unavailable";
+        c.dataset.tip = stage + " connectivity report is missing floating_count";
+      } else {
+        c.className = "pill " + (n ? "conn-warn" : "conn-ok");
+        c.textContent = n ? (n + " floating part" + (n === 1 ? "" : "s")) : "0 floating parts";
+        var tip = stage + " · " + conn.total_parts + " parts, " + fmtCount(conn.connected_components) + " connected component" + (conn.connected_components === 1 ? "" : "s");
+        if (raw && fin && raw.status !== "error" && fin.status !== "error" && typeof raw.floating_count === "number" && typeof fin.floating_count === "number" && (raw.floating_count !== fin.floating_count || raw.connected_components !== fin.connected_components)) {
+          tip += "\nraw " + raw.floating_count + " floating / " + raw.connected_components + " components";
+        }
+        if (n) tip += "\n" + fl.map(function (f) { return "• " + f.name + " — gap " + f.gap + " to " + f.nearest_part; }).join("\n");
+        c.dataset.tip = tip;
+      }
+    } else if (j.status === "completed") {
+      c.hidden = false;
+      c.className = "pill conn-na";
+      c.textContent = "Connectivity unavailable";
+      c.dataset.tip = (fin && fin.error) || (raw && raw.error) || "No connectivity report for this job";
     } else { c.hidden = true; c.dataset.tip = ""; }
     var used = j.builder_used || (j.metrics && j.metrics.builder_used);
     if (used) { b.hidden = false; b.textContent = used === "python" ? "Python builder" : "raw .sculta"; b.dataset.tip = "How the final model was authored"; }
@@ -2049,7 +2077,9 @@
         } else if (pp) {
           pb.textContent = st?.final_render === "blender_cycles" ? "GLB + Cycles" : "GLB post-process"; pb.className = "pill post on";
           var tip = JSON.stringify(j.metrics?.variant?.options || j.post_options || {});
-          if (st && typeof st.postprocess_elapsed_s === "number") tip += " · " + st.postprocess_elapsed_s + " s";
+          if (st && typeof st.postprocess_elapsed_s === "number") tip += " · process " + st.postprocess_elapsed_s + " s";
+          if (st && typeof st.triangles_before === "number" && typeof st.triangles_after === "number") tip += " · triangles " + st.triangles_before + "→" + st.triangles_after;
+          if (st && typeof st.beveled === "number") tip += " · beveled " + st.beveled;
           if (st && st.final_render === "blender_cycles") tip += " · Cycles studio render" + (typeof st.render_elapsed_s === "number" ? " " + st.render_elapsed_s + " s" : "");
           if (st && st.blender_version) tip += " · Blender " + st.blender_version;
           pb.dataset.tip = tip;
@@ -2064,13 +2094,13 @@
     var g = Object.assign({}, m.glb || {});
     var d = m.delivery;
     if (d && d.final) {
-      Object.assign(g,{tris:d.final.triangles,vertices:d.final.vertices,instances:d.final.instances,glb_bytes:d.final.bytes});
+      Object.assign(g,{scene_triangles:d.final.triangles,stored_triangles:d.final.stored_triangles,vertices:d.final.vertices,instances:d.final.instances,glb_bytes:d.final.bytes,meshes:d.final.meshes});
       var summary = el("details");
       summary.style.gridColumn = "1 / -1";
       var count = (d.rig?.issues?.length || 0) + (d.rig?.unclassified_emitters?.length || 0);
-      summary.appendChild(el("summary",null,d.final.meshes+" meshes · "+d.final.stored_triangles+" stored triangles · "+d.growth.bytes+"× size · "+count+" rig notes"));
+      summary.appendChild(el("summary",null,fmtCount(d.final.meshes)+" meshes · "+fmtCount(d.final.stored_triangles)+" stored triangles · "+fmtCount(d.final.triangles)+" scene triangles · "+fmtCount(d.growth && d.growth.bytes)+"× size · "+count+" rig notes"));
       [ ["Direct",d.direct],["Repair candidate",d.repair?.candidate],["Selected",d.selected],["Processed",d.post],["Delivered",d.final] ].forEach(function(pair) {
-        var a = pair[1]; if (a) summary.appendChild(el("div",null,pair[0]+" · "+a.triangles+" triangles · "+a.meshes+" meshes · "+a.instances+" instances · "+fmtBytes(a.bytes)));
+        var a = pair[1]; if (a) summary.appendChild(el("div",null,pair[0]+" · "+fmtCount(a.triangles)+" scene triangles · "+fmtCount(a.stored_triangles)+" stored triangles · "+fmtCount(a.meshes)+" meshes · "+fmtCount(a.instances)+" instances · "+(fmtBytes(a.bytes) || "—")));
       });
       [d.repair?.reason,d.repair?.warning,m.postprocess_stats?.fallback_reason,
        JSON.stringify(m.variant?.options || m.post_options), JSON.stringify(m.postprocess_stats?.skipped),
@@ -2083,11 +2113,14 @@
       (d.rig?.issues || []).forEach(x => summary.appendChild(el("div",null,x.join(" · "))));
       box.appendChild(summary);
     }
-    [["Faces", typeof g.faces === "number" ? fmtNum(g.faces) : "—"],
-     ["Triangles", typeof g.tris === "number" ? fmtNum(g.tris) : "—"],
-     ["Vertices", typeof g.vertices === "number" ? fmtNum(g.vertices) : "—"],
-     ["Parts", g.parts != null ? fmtNum(g.parts) : "—"],
-     ["Instances", g.instances != null ? fmtNum(g.instances) : "—"],
+    [["Faces", fmtCount(g.faces)],
+     ["Inspect triangles", fmtCount(g.tris)],
+     ["Scene triangles", fmtCount(sceneTriangles(g, d))],
+     ["Stored triangles", fmtCount(g.stored_triangles)],
+     ["Vertices", fmtCount(g.vertices)],
+     ["Parts", fmtCount(g.parts)],
+     ["Meshes", fmtCount(g.meshes)],
+     ["Instances", fmtCount(g.instances)],
      ["Watertight", typeof g.watertight === "boolean" ? (g.watertight ? "yes" : "no") : "—"],
      ["GLB size", fmtBytes(g.glb_bytes) || "—"],
      ["Final iteration", m.final_iteration != null ? String(m.final_iteration) : "—"],
@@ -3389,8 +3422,8 @@
       add("Center", "(" + fmtDim(b.center.x) + ", " + fmtDim(b.center.y) + ", " + fmtDim(b.center.z) + ")", "mono");
     }
     var st = inspGeomStats(o);
-    add("Triangles", fmtNum(st.tris));
-    add("Vertices", fmtNum(st.verts));
+    add("Triangles", fmtCount(st.tris));
+    add("Vertices", fmtCount(st.verts));
     if (!o.isMesh) add("Child meshes", String(inspMeshes(o).length));
     add("Visible", inspVisibleChain(o) ? "yes" : "no");
     box.appendChild(kv);
@@ -3607,7 +3640,7 @@
       var ev = x.eval || {}, g = ev.glb || {};
       var b = el("button", x.iteration === state.iterSel ? "active" : ""); b.type = "button";
       b.appendChild(el("b", null, "v" + x.iteration));
-      var sub = ev.compiled === false ? "compile failed" : (typeof g.faces === "number" ? fmtNum(g.faces) + " faces" : (x.sheet_url || x.hero_url ? "rendered" : "no render"));
+      var sub = ev.compiled === false ? "compile failed" : ((typeof g.faces === "number" || typeof g.scene_triangles === "number" || typeof g.tris === "number") ? (fmtCount(g.faces) + " faces · " + fmtCount(typeof g.scene_triangles === "number" ? g.scene_triangles : g.tris) + " triangles") : (x.sheet_url || x.hero_url ? "rendered" : "counts unavailable"));
       if (x.repairs) sub += " · " + x.repairs + " repair" + (x.repairs > 1 ? "s" : "");
       b.appendChild(el("span", "s", sub));
       b.addEventListener("click", function () { state.iterSel = x.iteration; renderIterations(); });
@@ -3628,10 +3661,12 @@
     if (!ev) { box.appendChild(el("div", "muted", "No eval data for this iteration.")); $("iterPre").textContent = ""; return; }
     var g = ev.glb || {};
     [["Compiled", ev.compiled === false ? "no" : "yes"],
-     ["Faces", typeof g.faces === "number" ? fmtNum(g.faces) : "—"],
-     ["Triangles", typeof g.tris === "number" ? fmtNum(g.tris) : "—"],
-     ["Parts", g.parts != null ? fmtNum(g.parts) : "—"],
-     ["Instances", g.instances != null ? fmtNum(g.instances) : "—"],
+     ["Faces", fmtCount(g.faces)],
+     ["Inspect triangles", fmtCount(g.tris)],
+     ["Scene triangles", fmtCount(g.scene_triangles)],
+     ["Stored triangles", fmtCount(g.stored_triangles)],
+     ["Parts", fmtCount(g.parts)],
+     ["Instances", fmtCount(g.instances)],
      ["Watertight", typeof g.watertight === "boolean" ? (g.watertight ? "yes" : "no") : "—"],
      ["GLB size", fmtBytes(g.glb_bytes) || "—"],
      ["Repairs", ev.repairs != null ? String(ev.repairs) : String(cur.repairs || 0)],

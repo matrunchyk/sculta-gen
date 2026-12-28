@@ -46,7 +46,7 @@ services:
 Python 3.10+ (3.12 recommended):
 
 ```bash
-pip install git+https://github.com/matrunchyk/sculta-gen.git@v0.22.0
+pip install git+https://github.com/matrunchyk/sculta-gen.git@v0.23.0
 ```
 
 Requirements depend on the role of that machine:
@@ -125,7 +125,7 @@ Every completed job writes a self-contained folder under `SCULTA_GEN_JOBS_DIR/<j
 | `build.py` | Editable parametric Python CAD source generated via `sculta_dsl` |
 | `model.sculta` | Compiled CSG/parametric script fed to `sculta 0.6.0` |
 | `preview_sheet.png` | Studio 2×2 Cycles render sheet (or raw `sculta` preview when Blender is skipped) |
-| `metrics.json` | Token usage, USD cost estimate, timing, connectivity, lint summary, and `delivery.rig` review findings |
+| `metrics.json` | Token usage, USD cost estimate, timing, raw and final connectivity, lint summary, `delivery.rig` review findings, sculta faces, inspect triangles, and instance-weighted scene/stored triangle counts |
 | `lint.json` | Structured `sculta lint --scene --json` output |
 | `input_normalized.png` | Normalized reference image used in VLM prompts |
 | `iterations/vN_sheet.png`, `vN_hero.png`, `vN_eval.json` | Per-iteration visual sheets and stats |

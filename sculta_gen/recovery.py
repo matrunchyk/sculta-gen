@@ -465,6 +465,17 @@ def recover(src, dst, runner, settings=None, *, steering=False):
     repair = (info or {}).get("repair")
     stages["compiled_with"] = (info or {}).get("compiled_with", "strict")
     stages.update(direct=(repair or {}).get("direct", stages["selected"]), repair=repair)
+    from .connectivity import analyze_glb_connectivity
+    from .delivery import annotate_inspect
+
+    try:
+        raw_conn = analyze_glb_connectivity(str(base))
+    except Exception as exc:  # noqa: BLE001
+        raw_conn = {"status": "error", "error": f"{type(exc).__name__}: {exc}"[:300]}
+    try:
+        final_conn = analyze_glb_connectivity(str(model))
+    except Exception as exc:  # noqa: BLE001
+        final_conn = {"status": "error", "error": f"{type(exc).__name__}: {exc}"[:300]}
     metrics = dict(
         final_iteration=it,
         source_sha256=digest(script),
@@ -475,6 +486,12 @@ def recover(src, dst, runner, settings=None, *, steering=False):
         postprocess_stats=post,
         post_options=opts,
         preview="cycles" if post.get("rendered") else "not generated",
+        connectivity=raw_conn,
+        final_connectivity=final_conn,
+        glb=annotate_inspect(
+            runner.inspect_glb(str(model), str(dst / "model.sculta")) if hasattr(runner, "inspect_glb") else {},
+            str(model),
+        ),
     )
     (dst / "metrics.json").write_text(json.dumps(metrics, indent=2))
     return metrics

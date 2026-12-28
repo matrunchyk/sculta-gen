@@ -431,6 +431,7 @@ def _public(job: dict) -> dict:
     out["builder_mode"] = job.get("builder_mode") or ((metrics or {}).get("builder_mode")) or "python"
     out["builder_used"] = (metrics or {}).get("builder_used")
     out["connectivity"] = (metrics or {}).get("connectivity")
+    out["final_connectivity"] = (metrics or {}).get("final_connectivity")
     out["lint"] = job.get("lint") or (metrics or {}).get("lint")
     pp = job.get("postprocess")
     if metrics is not None and isinstance(metrics.get("postprocess"), bool):

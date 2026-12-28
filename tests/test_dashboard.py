@@ -40,6 +40,15 @@ def test_every_static_dollar_lookup_exists_before_script():
     assert not missing, f"dashboard script looks up ids that do not exist before <script>: {missing}"
 
 
+def test_dashboard_count_labels_distinguish_faces_and_triangles():
+    html = DASHBOARD.read_text(encoding="utf-8")
+    assert "Inspect triangles" in html
+    assert "Scene triangles" in html
+    assert "Stored triangles" in html
+    assert "Connectivity unavailable" in html
+    assert 'typeof n === "number" ? fmtNum(n) : "—"' in html
+
+
 def test_dashboard_html_structure_is_closed():
     html = DASHBOARD.read_text(encoding="utf-8").rstrip()
     assert html.endswith("</body>\n</html>")

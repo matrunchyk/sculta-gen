@@ -20,6 +20,18 @@ jobs:
           pip install -e ".[dev]" pytest httpx
       - name: Run pytest
         run: pytest -q
+      - name: Install Blender 4.2.23 LTS
+        run: |
+          curl -fsSL -A "Mozilla/5.0" -o /tmp/blender.tar.xz \
+            "https://download.blender.org/release/Blender4.2/blender-4.2.23-linux-x64.tar.xz" \
+          || curl -fsSL -A "Mozilla/5.0" -o /tmp/blender.tar.xz \
+            "https://mirrors.ocf.berkeley.edu/blender/release/Blender4.2/blender-4.2.23-linux-x64.tar.xz"
+          sudo mkdir -p /opt/blender
+          sudo tar -xJf /tmp/blender.tar.xz -C /opt/blender --strip-components=1
+          sudo ln -sfn /opt/blender/blender /usr/local/bin/blender
+          blender --background --version
+      - name: Blender delivery acceptance
+        run: pytest -q tests/test_postprocess_acceptance.py tests/test_delivery.py
       - name: Test dashboard playback with Three.js
         run: |
           work="$(mktemp -d)"

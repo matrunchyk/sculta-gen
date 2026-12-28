@@ -96,6 +96,25 @@ def test_bevel_and_scene_budget(tmp_path):
     assert st["beveled"] == 1 and measure(dst)["triangles"] == 44
     scene(src, annotated=True, instances=1)
     assert prepare(str(src), str(dst), opts)["beveled"] == 0
+    g, chunks = read_glb(str(src))
+    g["meshes"][0]["extras"] = {
+        "sculta_surfaces": [
+            {"k": "plane", "n": [0, 0, 1], "o": [0, 0, 1], "x": [1, 0, 0]},
+            {"k": "plane", "n": [0, 0, -1], "o": [0, 0, -1], "x": [1, 0, 0]},
+            {"k": "plane", "n": [0, 1, 0], "o": [0, 1, 0], "x": [1, 0, 0]},
+            {"k": "plane", "n": [0, -1, 0], "o": [0, -1, 0], "x": [1, 0, 0]},
+            {"k": "plane", "n": [1, 0, 0], "o": [1, 0, 0], "x": [0, 1, 0]},
+            {"k": "plane", "n": [-1, 0, 0], "o": [-1, 0, 0], "x": [0, 1, 0]},
+        ]
+    }
+    g["meshes"][0]["primitives"][0]["extras"] = {"sculta_tri_surfaces": [[2, i] for i in range(1, 7)]}
+    write_glb(str(src), g, chunks)
+    st = prepare(str(src), str(dst), opts)
+    out, _ = read_glb(str(dst))
+    assert st["beveled"] == 1 and st["surfaces_remapped"] == 1
+    assert measure(dst)["triangles"] == 44
+    assert len(out["meshes"][0]["extras"]["sculta_surfaces"]) >= 6
+    assert out["meshes"][0]["primitives"][0]["extras"]["sculta_tri_surfaces"]
     scene(src, instances=100)
     st = prepare(str(src), str(dst), opts)
     assert st["skipped"]["scene budget"] == 1 and st["after"]["meshes"] == 1
