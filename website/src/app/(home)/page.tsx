@@ -22,7 +22,7 @@ const features = [
   {
     icon: Boxes,
     title: 'Editable Parametric CAD',
-    desc: 'Writes clean build.py scripts compiled with sculta 0.5.1 in a sandboxed subprocess (python -I, zero host secrets), then polishes PBR materials and renders 2×2 Cycles sheets in headless Blender.',
+    desc: 'Writes clean build.py scripts compiled with sculta 0.6.0 in a sandboxed subprocess (python -I, zero host secrets), then polishes PBR materials and renders 2×2 Cycles sheets in headless Blender.',
     href: '/docs/getting-started',
     label: 'Getting Started',
   },
@@ -63,9 +63,9 @@ export default function HomePage() {
         <div className="relative mx-auto flex max-w-6xl flex-col items-center px-6 pt-16 pb-14 text-center md:pt-24 md:pb-20">
           <div className="mb-6 inline-flex flex-wrap items-center justify-center gap-2 rounded-full border border-fd-border bg-fd-card/80 px-3.5 py-1.5 text-xs font-medium text-fd-muted-foreground shadow-sm backdrop-blur">
             <span className="inline-flex h-2 w-2 rounded-full bg-fd-primary" />
-            <span className="text-fd-foreground">v0.18.0</span>
+            <span className="text-fd-foreground">v0.21.0</span>
             <span>·</span>
-            <span>sculta 0.5.1 + Blender PBR</span>
+            <span>sculta 0.6.0 + Blender PBR</span>
             <span>·</span>
             <span className="inline-flex items-center gap-1">
               <Cpu className="h-3.5 w-3.5" /> 100% CPU-only
@@ -180,7 +180,7 @@ export default function HomePage() {
               One container. Multi-arch. Zero GPU needed.
             </h2>
             <p className="mt-3 text-sm leading-relaxed text-fd-muted-foreground">
-              Ships pre-built for <code>linux/amd64</code> and <code>linux/arm64</code> with <code>sculta 0.5.1</code>,
+              Ships pre-built for <code>linux/amd64</code> and <code>linux/arm64</code> with <code>sculta 0.6.0</code>,
               headless Blender, FastAPI, and the Three.js dashboard. Open{' '}
               <code>http://localhost:8000/dashboard</code> right after start.
             </p>
@@ -267,7 +267,7 @@ export default function HomePage() {
             <a href={REPO_URL} className="underline underline-offset-4 hover:text-fd-foreground">
               matrunchyk/sculta-gen
             </a>{' '}
-            (bundles upstream sculta &amp; Blender under GPL-3.0-or-later)
+            (bundles upstream sculta under MIT and Blender under GPL-3.0-or-later)
           </span>
           <div className="flex items-center gap-4">
             <Link href="/docs" className="hover:text-fd-foreground">Docs</Link>

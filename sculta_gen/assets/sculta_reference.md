@@ -1,4 +1,4 @@
-# Sculta-Pipe language reference (sculta 0.5.1) — concise cheat sheet for generating .sculta models
+# Sculta-Pipe language reference (sculta 0.6.0) — concise cheat sheet for generating .sculta models
 
 Coordinates: **Z-up**, right-handed. Default unit = meters. Ground is usually z = 0.
 Rotations `rot(rx, ry, rz)` are in **degrees** around X, Y, Z.
@@ -97,7 +97,7 @@ posts = inst(_post, at=[(i * 0.5, 0, 0) for i in range(8)])
 - `loft([(z, [(x,y), ...]), ...], segs=24, t=0)` — `t=` > 0 makes a hollow loft with wall thickness t.
 - 2D: `ellipse2d(rx, ry, at=, segs=)`, `offset2d(d, join="miter"|"round", segs=)`, `union2d(b)`, `cut2d(b)`, `intersect2d(b)`; e.g. `rect2d(2, 1) | union2d(circle2d(0.8, at=(1, 0))) | cut2d(slot2d(0.5, 0.2)) | extrude2d(0, 0.3)`.
 
-## Surface mapping (map_surface, sculta 0.5.1)
+## Surface mapping (map_surface, sculta 0.6.0)
 `detail | map_surface(target, mode="project"|"wrap"|"radial", dir="top"|"front"|"back"|"left"|"right"|(x,y,z), axis=z, offset=0.0, anchor="base"|"center"|"top", angle=0, span=0, subdivs=0)` — conforms a flat 3D detail mesh (knurling, checkering, ribs, bezels, `text3d`, vents) to a curved target surface.
 - `mode="project"` (default): orthographic projection onto the target from the outward side `dir` (default `top` = +Z).
 - `mode="wrap"`: cylindrical wrap around `axis` (detail X -> angle, Y -> axial, Z -> height); `span=` (degrees) stretches the wrap, `span=0` keeps 1:1 arc length; `angle=` rotates it.

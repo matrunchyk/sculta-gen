@@ -46,7 +46,7 @@ services:
 Python 3.10+ (3.12 recommended):
 
 ```bash
-pip install git+https://github.com/matrunchyk/sculta-gen.git@v0.18.0
+pip install git+https://github.com/matrunchyk/sculta-gen.git@v0.21.0
 ```
 
 Requirements depend on the role of that machine:
@@ -55,7 +55,7 @@ Requirements depend on the role of that machine:
 | --- | --- |
 | Remote worker (`sculta-gen connect`) | Python 3.10+ and an authenticated CLI (`codex`, `claude`, or `agent`) |
 | Local HTTP bridge (`sculta-gen bridge`) | Python 3.10+ and an authenticated CLI (`codex`, `claude`, or `agent`) |
-| Full local CAD generation / server | Python 3.10+, `sculta` CLI (`0.5.1`), and optional `blender` (`4.2+`) for PBR polish & Cycles renders |
+| Full local CAD generation / server | Python 3.10+, `sculta` CLI (`0.6.0`), and optional `blender` (`4.2+`) for PBR polish & Cycles renders |
 
 Verify the installation:
 
@@ -123,7 +123,7 @@ Every completed job writes a self-contained folder under `SCULTA_GEN_JOBS_DIR/<j
 | `model_raw.glb` | Pre-Blender glTF straight from `sculta convert --repair` |
 | `rig.json` | Three.js articulation manifest (pivots, hinge/slide/spin axes in Y-up, emissive lights, `paint_*` materials) |
 | `build.py` | Editable parametric Python CAD source generated via `sculta_dsl` |
-| `model.sculta` | Compiled CSG/parametric script fed to `sculta 0.5.1` |
+| `model.sculta` | Compiled CSG/parametric script fed to `sculta 0.6.0` |
 | `preview_sheet.png` | Studio 2×2 Cycles render sheet (or raw `sculta` preview when Blender is skipped) |
 | `metrics.json` | Token usage, USD cost estimate, timing, connectivity, and lint summary |
 | `lint.json` | Structured `sculta lint --scene --json` output |

@@ -1,11 +1,11 @@
 # sculta-gen
 
-> Image-to-3D GLB generator using parametric Python CAD (sculta 0.5.1), headless Blender PBR & Cycles renders, Three.js rigging (rig.json), a DevTools-style 3D Inspector with part-targeted Refine, zero-API-cost CLI subscription bridges (codex, claude, agent), and distributed WebSocket pull workers (sculta-gen connect). 100% CPU-only.
+> Image-to-3D GLB generator using parametric Python CAD (sculta 0.6.0), headless Blender PBR & Cycles renders, Three.js rigging (rig.json), a DevTools-style 3D Inspector with part-targeted Refine, zero-API-cost CLI subscription bridges (codex, claude, agent), and distributed WebSocket pull workers (sculta-gen connect). 100% CPU-only.
 
 Canonical docs: https://matrunchyk.github.io/sculta-gen/
 Repository: https://github.com/matrunchyk/sculta-gen
 Docker Hub: https://hub.docker.com/r/matrunchyk/sculta-gen
-Latest release: v0.18.0
+Latest release: v0.21.0
 
 ## Key Features
 

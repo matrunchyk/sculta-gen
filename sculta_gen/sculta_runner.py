@@ -398,7 +398,7 @@ class ScultaRunner:
 # ---------------------------------------------------------------- lint
 LINT_FEEDBACK_CODES = ("PART_INTERSECTION", "SELF_INTERSECTION", "THIN_WALL", "FLOATING_SHELL")
 
-# sculta 0.5.1: sculta lint --profile general|mechanical|print|visual (aliases prop/asset = visual).
+# sculta 0.6.0: sculta lint --profile general|mechanical|print|visual (aliases prop/asset = visual).
 LINT_PROFILES = ("general", "mechanical", "print", "visual")
 LINT_PROFILE_ALIASES = {"default": "general", "mech": "mechanical", "dfm": "print", "prop": "visual", "asset": "visual"}
 DEFAULT_LINT_PROFILE = "visual"  # prop/asset generation: small seated hardware overlaps are allowed
@@ -473,7 +473,7 @@ def run_lint(sculta_path: str, binary: str | None = None, timeout: int = 300, ru
     surface), so SELF_INTERSECTION is still reported. Never raises: failures return
     {"available": False, "status": "unavailable", ...}.
 
-    profile (sculta 0.5.1): general | mechanical | print | visual (aliases prop/asset -> visual). None uses
+    profile (sculta 0.6.0): general | mechanical | print | visual (aliases prop/asset -> visual). None uses
     $SCULTA_GEN_LINT_PROFILE, else "visual", the prop/asset preset that keeps the contact graph but does not
     flag small seated hardware overlaps. A binary without --profile is retried without the flag."""
     try:

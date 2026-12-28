@@ -170,7 +170,7 @@ cmd = sys.argv[1] if len(sys.argv) > 1 else ""
 with open(log, "a") as f:
     f.write(cmd + " MAX_FACES=" + os.environ.get("SCULTA_MAX_FACES", "") + "\\n")
 if "--version" in sys.argv:
-    print("sculta 0.5.1"); sys.exit(0)
+    print("sculta 0.6.0"); sys.exit(0)
 if cmd == "inspect":
     print(json.dumps({{"ok": True, "invariants": {{"faces": 6, "verts": 4, "watertight": True,
         "boundary_edges": 0, "non_manifold_edges": 0}}, "parts": [{{"name": "Body"}}]}}))
