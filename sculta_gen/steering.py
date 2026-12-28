@@ -195,18 +195,34 @@ def steering(g, binary, paths, targets, specs, report, protected):
     checks = wheel_clearance(g, binary, paths, ids, world, by_id, specs)
     limits = {side: min(c[side]["degrees"] for c in checks.values()) for side in ("left", "right")}
     for wheel, c in checks.items():
-        if c["rest"]:
+        rest_contact = c.get("rest_contact") or []
+        rest_sweep = c.get("rest_sweep") or []
+        if rest_contact:
             report["issues"].append(
-                [wheel, "possible rolling interference at rest with " + ", ".join(c["rest"])]
+                [wheel, "contact at rest with " + ", ".join(rest_contact)]
             )
-        else:
+        if rest_sweep:
+            report["issues"].append(
+                [wheel, "conservative sweep at rest near " + ", ".join(rest_sweep)]
+            )
+        if not c["rest"]:
             for side in limits:
-                if c[side]["blockers"]:
+                contact = c[side].get("contact") or []
+                sweep = c[side].get("sweep") or c[side].get("blockers") or []
+                if contact:
                     report["issues"].append(
                         [
                             wheel,
-                            f"possible interference steering {side} beyond {c[side]['degrees']} degrees near "
-                            + ", ".join(c[side]["blockers"]),
+                            f"contact steering {side} beyond {c[side]['degrees']} degrees with "
+                            + ", ".join(contact),
+                        ]
+                    )
+                elif sweep:
+                    report["issues"].append(
+                        [
+                            wheel,
+                            f"conservative sweep steering {side} beyond {c[side]['degrees']} degrees near "
+                            + ", ".join(sweep),
                         ]
                     )
     specs.setdefault(key, {"tags": ["movable"], "label": "Steering wheel"})

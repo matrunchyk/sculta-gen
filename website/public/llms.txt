@@ -5,7 +5,7 @@
 Canonical docs: https://matrunchyk.github.io/sculta-gen/
 Repository: https://github.com/matrunchyk/sculta-gen
 Docker Hub: https://hub.docker.com/r/matrunchyk/sculta-gen
-Latest release: v0.21.0
+Latest release: v0.22.0
 
 ## Key Features
 
@@ -49,3 +49,4 @@ Latest release: v0.21.0
 - Auth: `SCULTA_GEN_AUTH_TOKEN` protects `/jobs*`, `/queue*`, `/workers*`, `/tokens*`, `WS /ws`, `WS /ws/worker` via `Authorization: Bearer`, `X-API-Key`, or `?token=`. `GET /health` and `GET /dashboard*` HTML remain public without exposing secrets; with auth enabled, unauthenticated `GET /health` returns only `{"status": "ok"}`, `/docs`/`/redoc`/`/openapi.json` are disabled (unless `SCULTA_GEN_ENABLE_DOCS=1`), and `GET /` is a plain-text 404.
 - Job statuses: `paused`, `queued`, `running`, `completed`, `failed`, `canceled`.
 - Outputs: `model.glb`, `model_raw.glb`, `rig.json`, `build.py`, `model.sculta`, `preview_sheet.png`, `metrics.json`, `lint.json`, plus cached exports `stl`, `step`, `3mf`, `usdz`, `obj`, and `blueprint.svg`.
+- Rig review: `metrics.json` `delivery.rig` classifies missing declarations, ambiguous paths, fused door geometry, passive emission, inventory light groups, sampled travel contact, conservative sweep warnings and intentional pivot offsets. Recovery never invents joints on excluded or fused parts.

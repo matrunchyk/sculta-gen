@@ -73,7 +73,7 @@ With `SCULTA_GEN_AUTO_PAUSE_ON_RATE_LIMIT=true` (the **default**):
 ### 2. Job Detail (`/dashboard/jobs/{id}`)
 
 - **Input vs Render**: side-by-side comparison of the normalized reference photo and the studio 2×2 Cycles render sheet.
-- **3D Preview** (Three.js): orbit camera, wireframe toggle, reflective matte studio floor, and interactive **Rig Controls** (open hinged doors, swing booms/arms/buckets, spin wheels, toggle emissive headlights/beacons, recolor `paint_*` materials).
+- **3D Preview** (Three.js): orbit camera, wireframe toggle, reflective matte studio floor, and interactive **Rig Controls** (open hinged doors, swing booms/arms/buckets, spin wheels, toggle emissive headlights/beacons, recolor `paint_*` materials). `metrics.json` `delivery.rig` records bound controls, inventory mismatches, fused door geometry, passive emitters, sampled travel contact versus conservative sweep warnings, and intentional pivot offsets. A working light switch can still be flagged when its inventory group does not match.
 - **Inspector**: DevTools-style 3D element inspector with a scene tree, layer isolation, and part-targeted Refine. See [3D Inspector](#3d-inspector).
 - **Iterations**: browse every `v1`, `v2`, `v3` sheet, hero render, repair count, and eval JSON.
 - **Downloads & Exports**: `model.glb`, `model_raw.glb`, `rig.json`, `build.py`, `model.sculta`, `STL`, `STEP`, `3MF`, `USDZ`, `OBJ`, and 3-view orthographic `SVG` blueprint.

@@ -208,6 +208,39 @@ for (let [min, max, value] of [
   api.resetRig();
   assert(r.paints.every((p) => p.mats[0].mat.color.equals(trim.material.color)));
 }
+// A single beacon may declare role and blink without a shared group. Isolation,
+// blink, recolor and Reset All still have to restore the original state.
+{
+  const root = new T.Group();
+  const lamp = new T.Mesh(new T.BoxGeometry(1, 1, 1), new T.MeshStandardMaterial({ color: 0x222222 }));
+  lamp.material.name = "beacon_amber";
+  lamp.userData.game = {
+    target: "beacon_amber",
+    light: { role: "beacon", mode: "blink", color: "#ff9500", intensity: 4 },
+  };
+  const body = new T.Mesh(new T.BoxGeometry(1, 1, 1), new T.MeshStandardMaterial({ color: 0xaa0000 }));
+  body.material.name = "paint_primary";
+  body.userData.tags = ["paintable"];
+  body.userData.game = { target: "paint_primary", tags: ["paintable"] };
+  root.add(lamp, body);
+  const r = (studio.rig = api.collectRig(root, {
+    materials: {
+      beacon_amber: { light: { role: "beacon", mode: "blink", color: "#ff9500", intensity: 4 } },
+      paint_primary: { tags: ["paintable"] },
+    },
+  }));
+  assert.equal(r.lights.length, 1);
+  assert.equal(r.lights[0].role, "beacon");
+  r.lights[0].on = false;
+  api.applyLight(r.lights[0]);
+  assert.equal(lamp.material.emissiveIntensity, 0);
+  r.paints[0].mats[0].mat.color.set("#019ade");
+  assert.equal(body.material.color.getHexString(), "019ade");
+  api.resetRig();
+  assert.equal(r.lights[0].on, true);
+  assert.equal(lamp.material.emissiveIntensity, 4);
+  assert.equal(body.material.color.getHexString(), "aa0000");
+}
 // Steering composes yaw with existing roll and rotates an off-origin rim in place.
 // GLB rotations are stored as float32. angleTo assumes unit quaternions.
 function angle(a,b) { return a.clone().normalize().angleTo(b.clone().normalize()); }
