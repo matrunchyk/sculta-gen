@@ -1,4 +1,4 @@
-"""sculta_dsl - parametric helpers that write Sculta-Pipe scripts for sculta 0.5.1.
+"""sculta_dsl - parametric helpers that write Sculta-Pipe scripts for sculta 0.6.0.
 
 A build.py imports everything from here::
 

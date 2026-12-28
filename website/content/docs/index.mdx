@@ -5,7 +5,7 @@ description: Turn one reference image into a game-ready, rigged 3D .glb with par
 
 ![sculta-gen: a parametric CAD wireframe of an excavator transitioning into a polished PBR render](/images/hero.png)
 
-`sculta-gen` takes **one reference image** (a single 3D view or a multi-view collage) and iteratively builds a clean, watertight, articulated `model.glb` plus `rig.json`. Instead of black-box mesh diffusion, the vision LLM writes **editable, parametric Python CAD** (`build.py`) compiled with [sculta](https://github.com/wrong-nebula/sculta) 0.5.1, verifies world-space connectivity and lint findings every iteration, polishes geometry and PBR materials in headless Blender, and renders studio 2×2 Cycles sheets — all **100% CPU-only** with live WebSocket streaming in a Three.js dashboard.
+`sculta-gen` takes **one reference image** (a single 3D view or a multi-view collage) and iteratively builds a clean, watertight, articulated `model.glb` plus `rig.json`. Instead of black-box mesh diffusion, the vision LLM writes **editable, parametric Python CAD** (`build.py`) compiled with [sculta](https://github.com/wrong-nebula/sculta) 0.6.0, verifies world-space connectivity and lint findings every iteration, polishes geometry and PBR materials in headless Blender, and renders studio 2×2 Cycles sheets — all **100% CPU-only** with live WebSocket streaming in a Three.js dashboard.
 
 ![Dashboard 3D preview: orbiting the excavator, opening the cab door, toggling headlights, and moving the boom, arm and bucket](/images/dashboard-demo.gif)
 
@@ -25,7 +25,7 @@ The **Inspector** tab on every job page is a DevTools-style element picker for 3
 
   subgraph Server["sculta-gen --serve (Docker or Native)"]
     Pool["Persistent Job Pool\npaused / queued / auto-pause"]
-    Pipe["CAD Pipeline\nbuild.py → sculta 0.5.1 → lint → Blender → rig.json"]
+    Pipe["CAD Pipeline\nbuild.py → sculta 0.6.0 → lint → Blender → rig.json"]
     Reg["WorkerRegistry\n/ws/worker + 429 failover"]
   end
 
@@ -47,7 +47,7 @@ The **Inspector** tab on every job page is a DevTools-style element picker for 3
 
 - **DevTools-style 3D Inspector:** Click parts in the viewport or scene tree, inspect materials and dimensions, isolate layers, and send selected parts to **Refine**.
 - **Iterative Refine with comments:** Ask for changes in plain language and add 1–3 iterations; finished iterations are restored from checkpoints, so only the new ones call the model. Refine builds on the previous successful script and keeps existing part names unless you explicitly ask for a redesign.
-- **Editable parametric CAD:** Clean `build.py` scripts via `sculta_dsl`, compiled with `sculta 0.5.1` inside a sandboxed subprocess (`python -I`, zero host secrets).
+- **Editable parametric CAD:** Clean `build.py` scripts via `sculta_dsl`, compiled with `sculta 0.6.0` inside a sandboxed subprocess (`python -I`, zero host secrets).
 - **Self-healing iteration loop:** World-space connectivity analysis and `sculta lint --scene --json` feed gaps and floating parts back into the next prompt.
 - **Headless Blender PBR & Cycles:** Per-node bevel, smooth normals, PBR polish, and 2×2 studio render sheets. `SCULTA_GEN_BLENDER_RENDER=false` keeps the post-processed GLB and skips only the Cycles studio render.
 - **On-demand CAD & 3D-print exports:** `STL`, `STEP`, `3MF`, `USDZ`, `OBJ`, and 3-view orthographic `SVG` blueprints with bore callouts.

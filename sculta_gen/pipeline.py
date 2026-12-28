@@ -225,24 +225,24 @@ DSL_REFERENCE = (
     "part pivot. Use plain Python loops, functions, math (sin, cos, pi, polar, linspace are available) for repeated geometry.\n"
     "- Do not call emit(); model.sculta is written automatically. Do not read or write other files, and do not import "
     "anything except sculta_dsl (and math).\n"
-    '- v0.7 helpers (each named helper takes the part name first and accepts mat=, pos=, rot=, group=, pivot=, pipes=[...]): smooth_add/smooth_cut/smooth_intersect(name, base, other, r) for C1 filleted watertight booleans; deform(name, source, "bend"|"twist"|"taper"|"shear"|"curve"|"lattice"|"noise", axis=, angle=, factor=, dir=, path=, corners=, amount=, deform_scale=, octaves=, seed=); solidify(name, source, t, offset=, open_top=); gear(name, teeth, module=, h=, bore=), thread(name, r0, r1, pitch, turns), nurbs_tube(name, points, r=), facets(name, points, faces_as_lists), loft(name, [(z, [(x,y),...]), ...], t=); 2D profile expressions ellipse2d, rect2d, circle2d, slot2d, offset2d, union2d, cut2d, intersect2d, fillet2d combined with extrude_profile(name, profile, z0, z1); inset(name, source, faces, amt, depth=), extrude_faces(name, source, faces, d), grid_on(name, source, faces, du, dv); smooth(name, source, angle=), flat(name, source), repair(...), decimate(name, source, ratio=|faces=), unwrap(...), tangents(...), vcolor(...); bevel selectors e.g. bevel=("horizontal", 0.02). define_mat(..., ior=, double_sided=) for glass.\n- Stdlib macros: cbore_hole(...) and oring_groove(...) return cutter expressions (use inside part(..., "... | cut(" + cbore_hole(...) + ")")); heatset_boss(name, ...), snap_hook(name, ...), gusset(name, ...), pip_hinge_leaf(name, ...), d_shaft(name, ...) create parts; the macro definitions are written automatically.\n- Motion/placement contracts (a failing assert makes the script fail to compile and comes back for repair): swing_clear(moving, obstacle, origin=(x,y,z), axis="z", deg=70, message=...), slide_clear(moving, obstacle, dir="x", dist=0.3), clearance(a, b, minimum=0.01), grounded(part, z=0).\n- sculta 0.5.1 helpers: map_surface(name, detail, target, mode="project"|"wrap"|"radial", dir=, axis=, offset=, anchor=, angle=, span=, subdivs=) conforms a flat detail (ribs, knurling, text3d, vents) to a curved target (negative offset embeds it for add/cut); map_surface_step(...) returns the pipe step. extrude_poly(..., plane="xz"|"yz") and extrude_profile(..., plane="xz"|"yz") extrude a side/end profile without rot(): plane="xz" reads points as (x, z) and extrudes along Y, plane="yz" reads (y, z) and extrudes along X. fillet2d([(x, y, r), ...], segs=) or fillet2d(points, radii=[...]) rounds each corner with its own radius; fillet2d(points, r=..., closed=False) rounds an open polyline.'
+    '- v0.7 helpers (each named helper takes the part name first and accepts mat=, pos=, rot=, group=, pivot=, pipes=[...]): smooth_add/smooth_cut/smooth_intersect(name, base, other, r) for C1 filleted watertight booleans; deform(name, source, "bend"|"twist"|"taper"|"shear"|"curve"|"lattice"|"noise", axis=, angle=, factor=, dir=, path=, corners=, amount=, deform_scale=, octaves=, seed=); solidify(name, source, t, offset=, open_top=); gear(name, teeth, module=, h=, bore=), thread(name, r0, r1, pitch, turns), nurbs_tube(name, points, r=), facets(name, points, faces_as_lists), loft(name, [(z, [(x,y),...]), ...], t=); 2D profile expressions ellipse2d, rect2d, circle2d, slot2d, offset2d, union2d, cut2d, intersect2d, fillet2d combined with extrude_profile(name, profile, z0, z1); inset(name, source, faces, amt, depth=), extrude_faces(name, source, faces, d), grid_on(name, source, faces, du, dv); smooth(name, source, angle=), flat(name, source), repair(...), decimate(name, source, ratio=|faces=), unwrap(...), tangents(...), vcolor(...); bevel selectors e.g. bevel=("horizontal", 0.02). define_mat(..., ior=, double_sided=) for glass.\n- Stdlib macros: cbore_hole(...) and oring_groove(...) return cutter expressions (use inside part(..., "... | cut(" + cbore_hole(...) + ")")); heatset_boss(name, ...), snap_hook(name, ...), gusset(name, ...), pip_hinge_leaf(name, ...), d_shaft(name, ...) create parts; the macro definitions are written automatically.\n- Motion/placement contracts (a failing assert makes the script fail to compile and comes back for repair): swing_clear(moving, obstacle, origin=(x,y,z), axis="z", deg=70, message=...), slide_clear(moving, obstacle, dir="x", dist=0.3), clearance(a, b, minimum=0.01), grounded(part, z=0).\n- sculta 0.6.0 helpers: map_surface(name, detail, target, mode="project"|"wrap"|"radial", dir=, axis=, offset=, anchor=, angle=, span=, subdivs=) conforms a flat detail (ribs, knurling, text3d, vents) to a curved target (negative offset embeds it for add/cut); map_surface_step(...) returns the pipe step. extrude_poly(..., plane="xz"|"yz") and extrude_profile(..., plane="xz"|"yz") extrude a side/end profile without rot(): plane="xz" reads points as (x, z) and extrudes along Y, plane="yz" reads (y, z) and extrudes along X. fillet2d([(x, y, r), ...], segs=) or fillet2d(points, radii=[...]) rounds each corner with its own radius; fillet2d(points, r=..., closed=False) rounds an open polyline.'
 )
 
 SYSTEM = ("You are an expert 3D modeling agent that writes code in the Sculta-Pipe language (.sculta) for the "
-          "sculta 0.5.1 engine. You always answer with exactly one complete, self-contained .sculta script inside a "
+          "sculta 0.6.0 engine. You always answer with exactly one complete, self-contained .sculta script inside a "
           "single " + FENCE + "sculta fenced code block (you may briefly reason before it).")
 
 SYSTEM_BLUEPRINT = ("You are an expert 3D modeling agent that writes code in the Sculta-Pipe language (.sculta) for the "
-                    "sculta 0.5.1 engine. For the first design pass you FIRST write a concise Coordinate & Pivot "
+                    "sculta 0.6.0 engine. For the first design pass you FIRST write a concise Coordinate & Pivot "
                     "Blueprint, and THEN output exactly one complete, self-contained .sculta script inside a single "
                     + FENCE + "sculta fenced code block.")
 
-SYSTEM_PY = ("You are an expert 3D modeling agent that models objects for the sculta 0.5.1 engine by writing a concise, "
+SYSTEM_PY = ("You are an expert 3D modeling agent that models objects for the sculta 0.6.0 engine by writing a concise, "
              "parametric Python script (build.py) that uses the sculta_dsl helper library to generate the .sculta "
              "script. You always answer with exactly one complete, self-contained Python script inside a single "
              + FENCE + "python fenced code block (you may briefly reason before it).")
 
-SYSTEM_PY_BLUEPRINT = ("You are an expert 3D modeling agent that models objects for the sculta 0.5.1 engine by writing a "
+SYSTEM_PY_BLUEPRINT = ("You are an expert 3D modeling agent that models objects for the sculta 0.6.0 engine by writing a "
                        "concise, parametric Python script (build.py) that uses the sculta_dsl helper library to generate "
                        "the .sculta script. For the first design pass you FIRST write a concise Coordinate & Pivot "
                        "Blueprint, and THEN output exactly one complete, self-contained Python script inside a single "
@@ -311,7 +311,7 @@ RIG_INSTRUCTIONS = (
     "on a movable group. Apply pivot(...) ONLY to movable parts/groups, so static repeated parts keep mesh "
     "deduplication. Behind opening doors/hatches/lids, model a simple interior recess or cabin cavity so opening "
     "them does not reveal an empty void. Do NOT invent joints on purely static objects (a rock, statue, mug, ...).\n"
-    "- Optional motion checks (sculta 0.5.1 contracts): you may add `assert swing_clear(moving, obstacle, "
+    "- Optional motion checks (sculta 0.6.0 contracts): you may add `assert swing_clear(moving, obstacle, "
     "origin=(x, y, z), axis=z, deg=70) >= 0, \"door hits body\"` for a hinged part or `assert "
     "slide_clear(moving, obstacle, dir=(1, 0, 0), dist=0.3) >= 0` for a sliding part (also `clearance(a, b)` and "
     "`grounded(part)`), so a door, drawer, boom or bucket that hits the body during its motion fails to compile "
@@ -370,7 +370,7 @@ PY_STYLE = (
 
 def prompt_iter1(cheat: str, mode: str, hint: str, builder_mode: str = "sculta") -> str:
     if builder_mode == "python":
-        return f"""Below is the Sculta-Pipe language reference for sculta 0.5.1 (the Python helpers generate this language), followed by the sculta_dsl helper API.
+        return f"""Below is the Sculta-Pipe language reference for sculta 0.6.0 (the Python helpers generate this language), followed by the sculta_dsl helper API.
 
 === SCULTA LANGUAGE REFERENCE START ===
 {cheat}
@@ -390,7 +390,7 @@ Step 1 - Coordinate & Pivot Blueprint (write this FIRST): before writing any cod
 Step 2 - Code: THEN output the complete build.py script, implementing the blueprint coordinates, inside one {FENCE}python fenced code block.
 
 {RIG_INSTRUCTIONS_PY}"""
-    return f"""Below is the Sculta-Pipe language reference for sculta 0.5.1.
+    return f"""Below is the Sculta-Pipe language reference for sculta 0.6.0.
 
 === SCULTA LANGUAGE REFERENCE START ===
 {cheat}
@@ -544,7 +544,7 @@ def prompt_repair(src: str, err: str, cheat: str, mode: str = "sculta", generate
                     gen += "Offending generated lines:\n" + "\n".join(f"{i:4d}| {gl[i - 1]}" for i in sorted(show)) + "\n"
         src_body, src_excerpted = _excerpt_around_lines(src, err, max_chars=REPAIR_SRC_MAX_CHARS)
         src_label = "build.py excerpt (line numbers preserved)" if src_excerpted else "Full build.py with line numbers"
-        return f"""Your Python build.py script failed. It is executed in a sandbox and must generate a valid .sculta script for sculta 0.5.1 (sculta eval --scene) using the sculta_dsl helpers.
+        return f"""Your Python build.py script failed. It is executed in a sandbox and must generate a valid .sculta script for sculta 0.6.0 (sculta eval --scene) using the sculta_dsl helpers.
 
 {extra}Error output:
 {err_capped}
@@ -562,7 +562,7 @@ Consult the language reference:
 === SCULTA LANGUAGE REFERENCE END ==="""
     src_body, src_excerpted = _excerpt_around_lines(src, err, max_chars=REPAIR_SRC_MAX_CHARS)
     src_label = "Script excerpt (line numbers preserved)" if src_excerpted else "Full script with line numbers"
-    return f"""Your .sculta script failed to compile with sculta 0.5.1 (sculta eval --scene).
+    return f"""Your .sculta script failed to compile with sculta 0.6.0 (sculta eval --scene).
 
 {extra}Compiler error output:
 {err_capped}

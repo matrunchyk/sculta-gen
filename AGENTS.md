@@ -25,7 +25,7 @@ Architecture, invariants, and workflow guide for coding agents working on `scult
 4. **Per-worker 429 failover:** a rate limit on Worker A places **only** Worker A into cooldown and retries on another healthy matching worker. Raise `RateLimitError` (triggering `SCULTA_GEN_AUTO_PAUSE_ON_RATE_LIMIT`) only when no healthy matching worker remains.
 5. **Preserve Three.js node hierarchy and pivots.** Blender post-processing operates per mesh node and must never join meshes. Always re-apply `rig.py` extras after Blender export.
 6. **No HTTP polling in `/dashboard`:** keep all live updates on `WS /ws` with automatic reconnect.
-7. **Material definitions in `sculta 0.5.1`:** `sculta_dsl.define_mat(...)` stores and re-emits full material definitions on every part.
+7. **Material definitions in `sculta 0.6.0`:** `sculta_dsl.define_mat(...)` stores and re-emits full material definitions on every part.
 
 ## Key Endpoints
 - Public: `GET /health`, `GET /dashboard`, `GET /dashboard/jobs/{id}`, `GET /dashboard/settings`

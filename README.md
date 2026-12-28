@@ -6,7 +6,7 @@
 
 **Turn one image into a game-ready, rigged 3D `.glb` — powered by API keys, your local CLI subscription, or friends helping over `ngrok`.**
 
-Parametric Python CAD → `sculta` 0.5.1 → lightweight GLB + Cycles preview → Three.js `rig.json`. **100% CPU-only.**
+Parametric Python CAD → `sculta` 0.6.0 → lightweight GLB + Cycles preview → Three.js `rig.json`. **100% CPU-only.**
 
 [![Docs](https://img.shields.io/badge/Docs-matrunchyk.github.io-0891b2?logo=nextdotjs&logoColor=white)](https://matrunchyk.github.io/sculta-gen/)
 [![Release](https://img.shields.io/github/v/release/matrunchyk/sculta-gen?logo=github)](https://github.com/matrunchyk/sculta-gen/releases)
@@ -37,7 +37,7 @@ The **Inspector** tab works like the element picker in browser DevTools, but for
 
 - **DevTools-style 3D Inspector:** Click any part in the Three.js view or the scene tree, inspect its material, size, and position, isolate layers with hide/Solo, and send one or more selected parts straight to **Refine**.
 - **Iterative Refine with comments:** Not happy with a result? Write what to change in plain language (e.g. `steering wheel must be controllable as a separate named part`) and add 1–3 iterations. Finished iterations are restored from checkpoints, so only the new ones run. Refine builds on the previous successful script and keeps existing part names; vague requests such as “10x detailed” add detail within the configured `build.py` timeout and `.sculta` size budget. Ask explicitly for a redesign to replace the whole model. An unchanged result does not count as a new successful iteration.
-- **Editable parametric CAD:** Generates clean `build.py` scripts compiled with [sculta](https://github.com/wrong-nebula/sculta) 0.5.1 inside a sandboxed subprocess (`python -I`, zero host secrets, timeout `$SCULTA_GEN_BUILD_TIMEOUT_S` default 15 s, `.sculta` cap `$SCULTA_GEN_MAX_SCULTA_MB` default 4).
+- **Editable parametric CAD:** Generates clean `build.py` scripts compiled with [sculta](https://github.com/wrong-nebula/sculta) 0.6.0 inside a sandboxed subprocess (`python -I`, zero host secrets, timeout `$SCULTA_GEN_BUILD_TIMEOUT_S` default 15 s, `.sculta` cap `$SCULTA_GEN_MAX_SCULTA_MB` default 4).
 - **Self-healing iteration loop:** Runs world-space connectivity analysis and `sculta lint --scene --json` every pass, feeding gaps and floating parts back into the prompt.
 - **Lightweight GLB & Cycles:** Preserve mesh instances, edit materials in glTF, and render 2×2 studio preview sheets (`STL`, `STEP`, `3MF`, `USDZ`, `OBJ`, and `SVG` blueprints on demand). Set `SCULTA_GEN_BLENDER_RENDER=false` to keep the post-processed GLB and skip only the Cycles studio render.
 - **Three.js rigging & dashboard:** Preserves pivots, hinges, slide/spin axes, emissive lights, and recolorable `paint_*` materials with live WebSocket streaming (no polling).
@@ -128,4 +128,4 @@ Full docs (built with Fumadocs) live at **[matrunchyk.github.io/sculta-gen](http
 
 PRs are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md) and [RELEASE_NOTES.md](RELEASE_NOTES.md).
 
-`sculta-gen` is licensed under the **[MIT License](LICENSE)**. The Docker image bundles upstream `sculta` and `Blender` (GPL-3.0-or-later).
+`sculta-gen` is licensed under the **[MIT License](LICENSE)**. The Docker image bundles upstream `sculta` (MIT) and `Blender` (GPL-3.0-or-later).

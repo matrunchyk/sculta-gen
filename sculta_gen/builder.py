@@ -28,7 +28,7 @@ DEFAULT_TIMEOUT_S = 15.0
 DEFAULT_MAX_SCULTA_MB = 4.0
 DEFAULT_MAX_SCULTA_BYTES = int(DEFAULT_MAX_SCULTA_MB * 1024 * 1024)
 MAX_ERROR_CHARS = 6000
-# sculta 0.5.1 engine limits, stated in refine/repair prompts.
+# sculta 0.6.0 engine limits, stated in refine/repair prompts.
 SCULTA_STATEMENT_LIMIT = 4096
 SCULTA_FACES_PER_PART_LIMIT = 200_000
 SCULTA_CONCAT_LIST_LIMIT = 512

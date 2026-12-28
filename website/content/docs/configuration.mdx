@@ -39,7 +39,7 @@ All `sculta-gen` settings use the canonical **`SCULTA_GEN_*`** prefix. Upstream 
 | --- | --- | --- |
 | `SCULTA_BIN` | `PATH` | Path to the upstream Rust `sculta` binary (`--sculta-bin` overrides) |
 | `SCULTA_REPO` | `https://github.com/wrong-nebula/sculta` | Docker build-arg (`ARG`) specifying the upstream `sculta` git repository |
-| `SCULTA_REF` | pinned v0.5.1 commit | Docker build-arg (`ARG`) specifying the upstream `sculta` commit/tag |
+| `SCULTA_REF` | pinned v0.6.0 commit `b7079ac750f59270f8466f65af9dbf2e28db71de` | Docker build-arg (`ARG`) specifying the upstream `sculta` commit/tag |
 | `SCULTA_MAX_FACES` | `200000` | Upstream sculta GLB import face budget. When set in the sculta-gen environment it is passed through to every `sculta` subprocess, including `convert --repair`, `inspect`, and exports |
 
 ## Standard Provider Variables
