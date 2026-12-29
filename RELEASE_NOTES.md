@@ -1,5 +1,11 @@
 # Release Notes
 
+## v0.23.0 (2026-12-29)
+
+### Features
+
+- report delivery counts and remap bevel surfaces (#11) (deba92d)
+
 ## v0.22.0 (2026-12-28)
 
 ### Features
